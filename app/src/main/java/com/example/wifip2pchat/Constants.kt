@@ -7,7 +7,7 @@ object Constants {
     // Port for the text chat server running on the group owner
     const val CHAT_PORT = 8988
 
-    // Alias used by ChatServerService / ChatClient (same text channel)
+    // Alias used by ChatServerService (same text channel)
     const val SERVER_PORT = CHAT_PORT
 
     // Port for audio call streaming

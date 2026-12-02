@@ -231,6 +231,7 @@ class VideoCallService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NetworkBinder.init(applicationContext)
         isRunning = true
         terminating.set(false)
         instance = this
@@ -387,7 +388,7 @@ class VideoCallService : Service() {
             repeat(30) { attempt ->
                 if (!isRunning || terminating.get() || !isActive) return@launch
                 try {
-                    val conn = Socket()
+                    val conn = NetworkBinder.createSocket(hostAddress)
                     conn.tcpNoDelay = true
                     conn.connect(InetSocketAddress(hostAddress, Constants.VIDEO_PORT), 3_000)
                     try {

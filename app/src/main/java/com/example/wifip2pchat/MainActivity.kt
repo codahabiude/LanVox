@@ -2,10 +2,13 @@ package com.example.wifip2pchat
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
@@ -14,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.location.LocationManagerCompat
 import android.util.Log
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -112,8 +116,18 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             msgId: String? = null,
             ttlSeconds: Long = 0L
         ): Boolean {
-            val instance = staticInstance ?: return false
-            return instance.transmitText(recipientId, text, msgId, ttlSeconds)
+            val res = transmitMessageToWithResult(recipientId, text, msgId, ttlSeconds)
+            return res == ChatServerService.SendResult.SENT || res == ChatServerService.SendResult.QUEUED
+        }
+
+        fun transmitMessageToWithResult(
+            recipientId: String,
+            text: String,
+            msgId: String? = null,
+            ttlSeconds: Long = 0L
+        ): ChatServerService.SendResult {
+            val instance = staticInstance ?: return ChatServerService.SendResult.FAILED
+            return instance.transmitTextWithResult(recipientId, text, msgId, ttlSeconds)
         }
 
         fun transmitReplyTo(
@@ -125,8 +139,21 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             msgId: String? = null,
             ttlSeconds: Long = 0L
         ): Boolean {
-            val instance = staticInstance ?: return false
-            return instance.transmitReply(recipientId, replyToId, replySender, replySnippet, text, msgId, ttlSeconds)
+            val res = transmitReplyToWithResult(recipientId, replyToId, replySender, replySnippet, text, msgId, ttlSeconds)
+            return res == ChatServerService.SendResult.SENT || res == ChatServerService.SendResult.QUEUED
+        }
+
+        fun transmitReplyToWithResult(
+            recipientId: String,
+            replyToId: String?,
+            replySender: String?,
+            replySnippet: String?,
+            text: String,
+            msgId: String? = null,
+            ttlSeconds: Long = 0L
+        ): ChatServerService.SendResult {
+            val instance = staticInstance ?: return ChatServerService.SendResult.FAILED
+            return instance.transmitReplyWithResult(recipientId, replyToId, replySender, replySnippet, text, msgId, ttlSeconds)
         }
 
         fun sendTypingTo(recipientId: String, isTyping: Boolean, isGroup: Boolean) {
@@ -192,10 +219,20 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             msgId: String? = null,
             ttlSeconds: Long = 0L
         ): Boolean {
-            val instance = staticInstance ?: return false
-            if (!instance.isNetworkConnected()) return false
+            val res = sendPollToWithResult(recipientId, poll, msgId, ttlSeconds)
+            return res == ChatServerService.SendResult.SENT || res == ChatServerService.SendResult.QUEUED
+        }
+
+        fun sendPollToWithResult(
+            recipientId: String,
+            poll: PollData,
+            msgId: String? = null,
+            ttlSeconds: Long = 0L
+        ): ChatServerService.SendResult {
+            val instance = staticInstance ?: return ChatServerService.SendResult.FAILED
+            if (!instance.isNetworkConnected() && !ChatServerService.running) return ChatServerService.SendResult.FAILED
             val wire = ChatMessage.encodeTtlPayload(ttlSeconds, poll.toWirePayload())
-            return instance.transmitPayload(recipientId, wire, msgId)
+            return instance.transmitPayloadWithResult(recipientId, wire, msgId)
         }
 
         fun sendPollVoteTo(
@@ -457,7 +494,6 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
     // --- WiFi Direct & Local Mesh ---
     private val wifiManager: WiFiDirectManager by lazy { WiFiDirectManager(this, this) }
     private var broadcastReceiver: WiFiDirectBroadcastReceiver? = null
-    private var localMeshDiscovery: LocalMeshDiscovery? = null
 
     // --- Discovery & Failover state ---
     private var isDiscovering = false
@@ -583,6 +619,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CryptoManager.ensureInitialized(this)
+        NetworkBinder.init(applicationContext)
         setContentView(R.layout.activity_main)
         staticInstance = this
 
@@ -669,6 +706,13 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
                     }
                 }
                 launch {
+                    ConnectionStateBus.peerStates.collect {
+                        refreshNetworkConnectionUi()
+                        peerAdapter.notifyDataSetChanged()
+                        updateKeyBlockedBanner()
+                    }
+                }
+                launch {
                     while (isActive) {
                         chatRepository.purgeExpiredMessages()
                         delay(4_000L)
@@ -677,14 +721,13 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             }
         }
 
-        // Initialize stable collision-free identity and start symmetric mesh + NSD discovery
+        // Initialize stable collision-free identity and attach to persistent mesh services
         PeerRegistry.selfId = DeviceIdentity.getId(this)
         PeerRegistry.selfName = DeviceIdentity.defaultDeviceName(this)
         PeerRegistry.selfIpAddress = DeviceIdentity.resolveLocalIp()
         refreshSelfProfileUi()
         startChatServer()
         FileTransferManager.ensureServerRunning(applicationContext)
-        startLocalMeshDiscovery()
 
         peerRegistryListener = PeerRegistry.addListener {
             val allPeers = PeerRegistry.snapshot()
@@ -699,10 +742,8 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             refreshNetworkConnectionUi()
         }
 
-        // Hand the standby listener over: while this screen is alive the app
-        // owns the chat channel; when it is destroyed the listener resumes.
+        // Start foreground standby listener (owns NSD discovery & keeps ChatServerService alive).
         CallListenerService.notifyAppActive(this)
-        maybePromptBatteryOptimization()
     }
 
     override fun onResume() {
@@ -712,6 +753,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         refreshSelfProfileUi()
         updateCallButtons()
         updateActiveChatHeader()
+        updateKeyBlockedBanner()
         loadMainChatHistory()
         refreshStoredCount()
         sendReadReceipt(activeThreadPeerId())
@@ -734,13 +776,12 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         peerRegistryListener = null
         peerPickerSheet?.dismiss()
         peerPickerSheet = null
-        localMeshDiscovery?.stop()
-        localMeshDiscovery = null
         super.onDestroy()
-        FileTransferManager.stopSession()
         CryptoManager.purgeDecryptedTempCache(this)
         wifiManager.stopDiscovery()
-        stopChatServer()
+        // Keep ChatServerService & CallListenerService's LocalMeshDiscovery running when UI closes;
+        // only detach MainActivity UI callbacks.
+        detachChatServerUiCallbacks()
     }
 
     // ======================== Init ========================
@@ -1129,13 +1170,30 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
     }
 
     private fun startDiscoveryIfReady() {
-        if (!wifiManager.isP2pEnabled) {
+        val androidWifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if ((androidWifi != null && !androidWifi.isWifiEnabled) || !wifiManager.isP2pEnabled) {
+            Log.w(TAG, "Discovery aborted: Wi-Fi or Wi-Fi Direct is disabled")
             showSnackbar("Enable Wi-Fi first", "Open Settings") {
                 startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
             }
             return
         }
 
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (lm != null && !LocationManagerCompat.isLocationEnabled(lm)) {
+                Log.w(TAG, "Discovery aborted on SDK ${Build.VERSION.SDK_INT}: Location Services are turned off")
+                showSnackbar(
+                    "Turn on Location Services for Wi-Fi Direct discovery",
+                    "Open Settings"
+                ) {
+                    startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                return
+            }
+        }
+
+        maybePromptBatteryOptimization()
         wifiManager.startDiscovery()
         isDiscovering = true
         btnDiscover.text = "Stop"
@@ -1306,21 +1364,38 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         PollCreatorDialog.show(this) { poll ->
             val ttlSeconds = EphemeralPrefs.getTtlSeconds(this, threadPeerId)
             val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
+            val msgId = Envelope.newMessageId()
+            val sendResult = if (isNetworkConnected() || ChatServerService.running) {
+                val wire = ChatMessage.encodeTtlPayload(ttlSeconds, poll.toWirePayload())
+                transmitPayloadWithResult(recipient, wire, msgId)
+            } else {
+                ChatServerService.SendResult.FAILED
+            }
+            if (sendResult == ChatServerService.SendResult.BLOCKED) {
+                updateKeyBlockedBanner()
+                showSnackbar("Peer identity key changed! Poll blocked until verified.", "Review Key") {
+                    openEncryptionSheet()
+                }
+                return@show
+            }
+            val status = when (sendResult) {
+                ChatServerService.SendResult.SENT -> MessageStatus.SENT
+                ChatServerService.SendResult.QUEUED -> MessageStatus.QUEUED
+                else -> MessageStatus.FAILED
+            }
             val msg = ChatMessage(
                 text = poll.toJsonString(),
                 isSentByMe = true,
+                status = status,
+                failureReason = if (status == MessageStatus.FAILED) "Not connected" else null,
+                messageId = msgId,
                 expiresAt = expiresAt,
                 messageType = ChatMessage.TYPE_POLL
             )
-            if (isNetworkConnected()) {
-                val wire = ChatMessage.encodeTtlPayload(ttlSeconds, poll.toWirePayload())
-                if (!transmitPayload(recipient, wire, msg.messageId)) {
-                    showSnackbar("Failed to transmit poll — saved locally")
-                }
-            }
             lifecycleScope.launch {
                 chatRepository.insertMessage(msg, threadPeerId, threadPeerName)
             }
+            updateActiveChatHeader()
             ChatBus.notifyMessageSaved(msg, threadPeerId)
         }
     }
@@ -1384,7 +1459,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
     private fun reannounceSelfIdentity(newName: String) {
         PeerRegistry.selfName = newName
         tvDeviceInfo.text = newName
-        localMeshDiscovery?.updateSelfName(PeerRegistry.selfId, newName)
+        CallListenerService.updateSelfName(PeerRegistry.selfId, newName)
         ChatServerService.reannounceSelf()
         broadcastSelfProfileAndAvatar(includeAvatar = false)
     }
@@ -1457,6 +1532,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
 
     private fun connectToPeer(device: WifiP2pDevice) {
         userInitiatedDisconnect = false
+        maybePromptBatteryOptimization()
         val name = device.deviceName.ifBlank { device.deviceAddress }
         progressConnecting.visibility = View.VISIBLE
         showSnackbar("Connecting to $name…")
@@ -1541,8 +1617,14 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
     // ======================== Chat channel ========================
 
     private fun startChatServer() {
-        val intent = Intent(this, ChatServerService::class.java)
-        startService(intent)
+        try {
+            if (!ChatServerService.running) {
+                startService(Intent(this, ChatServerService::class.java))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct startService(ChatServerService) deferred to foreground listener: ${e.message}")
+            CallListenerService.notifyAppActive(this)
+        }
         ChatServerService.onMessageReceived = { env ->
             dispatchIncomingEnvelope(env)
         }
@@ -1556,43 +1638,8 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
                     sendControlMessage(AvatarManager.buildSelfAvatarWirePayload(this), peerId)
                 }
             }
-        }
-    }
-
-    private fun startLocalMeshDiscovery() {
-        if (localMeshDiscovery != null) return
-        localMeshDiscovery = LocalMeshDiscovery(
-            context = applicationContext,
-            onPeerDiscovered = { peerId, peerName, hostIp, _ ->
-                if (peerId != PeerRegistry.selfId) {
-                    PeerRegistry.upsert(
-                        PeerRegistry.Peer(
-                            id = peerId,
-                            name = peerName,
-                            isGroupOwner = false,
-                            ipAddress = hostIp,
-                            transport = "lan"
-                        )
-                    )
-                    if (PeerRegistry.selfId < peerId) {
-                        ChatServerService.connectToPeer(
-                            hostIp = hostIp,
-                            peerIdHint = peerId,
-                            peerNameHint = peerName,
-                            isGroupOwnerUplink = false,
-                            transport = "lan"
-                        )
-                    }
-                    runOnUiThread { refreshNetworkConnectionUi() }
-                }
-            },
-            onPeerLost = { peerId ->
-                PeerRegistry.remove(peerId)
-                MeshDiagnosticsBus.clearPeer(peerId)
-                runOnUiThread { refreshNetworkConnectionUi() }
-            }
-        ).also {
-            it.start(PeerRegistry.selfId, PeerRegistry.selfName)
+            updateActiveChatHeader()
+            updateKeyBlockedBanner()
         }
     }
 
@@ -1962,11 +2009,10 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         )
     }
 
-    private fun stopChatServer() {
+    private fun detachChatServerUiCallbacks() {
         ChatServerService.onMessageReceived = null
         ChatServerService.onMeshPeersChanged = null
         ChatServerService.onPeerHandshakeReady = null
-        stopService(Intent(this, ChatServerService::class.java))
     }
 
     /**
@@ -2465,24 +2511,53 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         val ttlSeconds = EphemeralPrefs.getTtlSeconds(this, threadPeerId)
         val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
 
+        val msgId = Envelope.newMessageId()
+        val hasKnownPeers = PeerRegistry.snapshot().isNotEmpty() || ConnectionStateBus.peerStates.value.isNotEmpty()
+        val sendResult = if (isNetworkConnected() || (ChatServerService.running && (threadPeerId != Constants.GROUP_PEER_ID || hasKnownPeers))) {
+            if (quote != null) {
+                transmitReplyWithResult(recipient, replyTargetId, replySender, replySnippet, text, msgId, ttlSeconds)
+            } else {
+                transmitTextWithResult(recipient, text, msgId, ttlSeconds)
+            }
+        } else {
+            ChatServerService.SendResult.FAILED
+        }
+
+        if (sendResult == ChatServerService.SendResult.BLOCKED) {
+            updateKeyBlockedBanner()
+            showSnackbar("Peer identity key changed! Messaging & calls are blocked until accepted.", "Review Key") {
+                if (threadPeerId != Constants.GROUP_PEER_ID) {
+                    EncryptionInfoBottomSheet.show(this, threadPeerId, threadPeerName)
+                }
+            }
+            return
+        }
+
+        val msgStatus = when (sendResult) {
+            ChatServerService.SendResult.SENT -> MessageStatus.SENT
+            ChatServerService.SendResult.QUEUED -> MessageStatus.QUEUED
+            ChatServerService.SendResult.FAILED,
+            ChatServerService.SendResult.BLOCKED -> MessageStatus.FAILED
+        }
+        val failReason = if (msgStatus == MessageStatus.FAILED) {
+            if (isNetworkConnected()) "Not connected" else "No active peer connection"
+        } else null
+
+        if (sendResult == ChatServerService.SendResult.FAILED && isNetworkConnected()) {
+            showSnackbar("Failed to transmit — saved locally")
+        }
+
         val message = ChatMessage(
             text = text,
             isSentByMe = true,
+            status = msgStatus,
+            failureReason = failReason,
+            messageId = msgId,
             replyToMessageId = replyTargetId,
             replyToSender = replySender,
             replyToText = replySnippet,
             expiresAt = expiresAt
         )
-        if (isNetworkConnected()) {
-            val sent = if (quote != null) {
-                transmitReply(recipient, replyTargetId, replySender, replySnippet, text, message.messageId, ttlSeconds)
-            } else {
-                transmitText(recipient, text, message.messageId, ttlSeconds)
-            }
-            if (!sent) {
-                showSnackbar("Failed to transmit — saved locally")
-            }
-        }
 
         cancelReplyOrEdit()
         etMessage.text.clear()
@@ -2494,6 +2569,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             chatRepository.insertMessage(message, threadPeerId, threadPeerName)
         }
 
+        updateActiveChatHeader()
         ChatBus.notifyMessageSaved(message, threadPeerId)
     }
 
@@ -2676,14 +2752,49 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         }
     }
 
+    private fun updateKeyBlockedBanner() {
+        val banner = findViewById<View>(R.id.layoutKeyBlockedBanner) ?: return
+        val tid = activeThreadPeerId()
+        val blockedPeerId = if (tid != Constants.GROUP_PEER_ID) {
+            tid.takeIf { CryptoManager.isPeerKeyBlocked(this, it) }
+        } else {
+            PeerRegistry.snapshot().firstOrNull { CryptoManager.isPeerKeyBlocked(this, it.id) }?.id
+        }
+        if (blockedPeerId != null) {
+            banner.visibility = View.VISIBLE
+            findViewById<View>(R.id.btnReviewKey)?.setOnClickListener {
+                val label = PeerRegistry.nameFor(blockedPeerId) ?: activeThreadPeerName()
+                EncryptionInfoBottomSheet.show(this, blockedPeerId, label)
+            }
+        } else {
+            banner.visibility = View.GONE
+        }
+    }
+
     private fun updateActiveChatHeader() {
         tvActiveChatTitle.text = activeThreadPeerName()
-        val typingLabel = ChatBus.typingLabelForThread(activeThreadPeerId())
+        val tid = activeThreadPeerId()
+        val typingLabel = ChatBus.typingLabelForThread(tid)
+        val linkStatus = if (tid != Constants.GROUP_PEER_ID) ConnectionStateBus.statusFor(tid) else null
+        val anySecuring = PendingMessageQueue.hasPendingFor(tid) ||
+            (tid == Constants.GROUP_PEER_ID && ConnectionStateBus.peerStates.value.values.any {
+                it.state == ConnectionStateBus.PeerLinkState.SECURING
+            })
+        val anyReconnecting = tid == Constants.GROUP_PEER_ID && ConnectionStateBus.peerStates.value.values.any {
+            it.state == ConnectionStateBus.PeerLinkState.RECONNECTING
+        }
         tvActiveChatSubtitle.text = when {
             typingLabel != null -> typingLabel
+            anySecuring || linkStatus?.state == ConnectionStateBus.PeerLinkState.SECURING ->
+                getString(R.string.status_securing_connection)
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.RECONNECTING || anyReconnecting ->
+                getString(R.string.status_reconnecting)
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.FAILED ->
+                linkStatus.displayChipLabel()
             isNetworkConnected() -> getString(R.string.label_online_encrypted)
             else -> getString(R.string.label_offline_local)
         }
+        updateKeyBlockedBanner()
     }
 
     /**
@@ -2697,11 +2808,21 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         msgId: String? = null,
         ttlSeconds: Long = 0L
     ): Boolean {
-        val payload = ChatMessage.encodeTtlPayload(ttlSeconds, Constants.MSG_TYPE_TEXT + text)
-        return transmitPayload(recipientId, payload, msgId)
+        val res = transmitTextWithResult(recipientId, text, msgId, ttlSeconds)
+        return res == ChatServerService.SendResult.SENT || res == ChatServerService.SendResult.QUEUED
     }
 
-    private fun transmitReply(
+    private fun transmitTextWithResult(
+        recipientId: String,
+        text: String,
+        msgId: String? = null,
+        ttlSeconds: Long = 0L
+    ): ChatServerService.SendResult {
+        val payload = ChatMessage.encodeTtlPayload(ttlSeconds, Constants.MSG_TYPE_TEXT + text)
+        return transmitPayloadWithResult(recipientId, payload, msgId)
+    }
+
+    private fun transmitReplyWithResult(
         recipientId: String,
         replyToId: String?,
         replySender: String?,
@@ -2709,23 +2830,32 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         text: String,
         msgId: String? = null,
         ttlSeconds: Long = 0L
-    ): Boolean {
+    ): ChatServerService.SendResult {
         val inner = ChatMessage.encodeReplyPayload(replyToId, replySender, replySnippet, text)
         val payload = ChatMessage.encodeTtlPayload(ttlSeconds, inner)
-        return transmitPayload(recipientId, payload, msgId)
+        return transmitPayloadWithResult(recipientId, payload, msgId)
     }
 
     private fun transmitPayload(recipientId: String, payload: String, msgId: String? = null): Boolean {
+        val res = transmitPayloadWithResult(recipientId, payload, msgId)
+        return res == ChatServerService.SendResult.SENT || res == ChatServerService.SendResult.QUEUED
+    }
+
+    private fun transmitPayloadWithResult(
+        recipientId: String,
+        payload: String,
+        msgId: String? = null
+    ): ChatServerService.SendResult {
         return try {
-            if (!ChatServerService.running) return false
+            if (!ChatServerService.running) return ChatServerService.SendResult.FAILED
             if (recipientId == Constants.RECIPIENT_BROADCAST) {
-                ChatServerService.sendBroadcast(payload, msgId)
+                ChatServerService.sendBroadcastWithStatus(payload, msgId)
             } else {
-                ChatServerService.sendTo(recipientId, payload, msgId)
+                ChatServerService.sendToWithStatus(recipientId, payload, msgId)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Transmit failed: ${e.message}")
-            false
+            ChatServerService.SendResult.FAILED
         }
     }
 
@@ -3155,6 +3285,12 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         } else {
             stopDiscoveryUiState(updateStatusText = true)
         }
+    }
+
+    override fun onChannelReinitialized(manager: WifiP2pManager, channel: WifiP2pManager.Channel) {
+        Log.d(TAG, "Wi-Fi Direct channel reinitialized — refreshing broadcast receiver")
+        unregisterReceiver()
+        registerReceiver()
     }
 
     override fun onPeersUpdated(peers: List<WifiP2pDevice>) {

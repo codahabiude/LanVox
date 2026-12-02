@@ -38,15 +38,15 @@ Requires Android 7.0 (API 24) or newer. This is a debug build, not from the Play
 | 📎 **P2P File Sharing & Multi-Peer Progress** | Zero-permission SAF picker (`OpenDocument`) + binary TCP port `8991` (`FileTransferManager`) up to 250 MB, inline thumbnails, `FileProvider` tap-to-open, plus live `LinearProgressIndicator`, byte counters, and per-peer upload/download chips (`FileTransferTracker`) |
 | 🔎 **In-Chat Search & Star Filter** | Frosted glass search bar in both `MainActivity` and `ChatActivity` filters messages live by body text, sender name, file name, MIME type, timestamp (`14:30`, `3:54 PM`, `Nov 21`, `today`), or `★ Starred` status with match highlights and hit counter |
 | 📡 **Peer Picker Bottom Sheet** | Interactive `PeerPickerBottomSheet` with live sweeping `RadarView`, outward sonar ring ripple during scans, an illustrated empty state (`img_no_peers_empty`) with embedded radar & **Start Scan** CTA, discovered peer list, and one-tap connect/disconnect |
-| 🔐 **Wi-Fi P2P Runtime Permissions** | Android 13+ `NEARBY_WIFI_DEVICES` and Android 7–12 `ACCESS_FINE_LOCATION` permission flow with rationale dialog and Settings fallback |
-| 💾 **Room Database Persistence (v5)** | Every message, quote-reply link, emoji reaction JSON, starred/pinned flag, edit/expiry timestamp, call log type, `message_id` receipt state, and file attachment auto-saved locally via **Room** (`LanvoxDatabase` v5 with `MIGRATION_1_2` → `MIGRATION_4_5`) + reactive Kotlin `Flow` |
-| 📞 **WebRTC P2P Audio Call** | Background-resilient **WebRTC** (`io.github.webrtc-sdk:android`) Opus/SRTP voice calling inside a `microphone` foreground service with hardware AEC/NS, wake/Wi-Fi locks, floating live call timer overlay (`MM:SS` / `HH:MM:SS`), and notification Mute/Hangup controls |
+| 🔐 **Wi-Fi P2P & Location Prompts** | Android 13+ `NEARBY_WIFI_DEVICES` and Android 7–12 `ACCESS_FINE_LOCATION` runtime permissions, plus pre-discovery Wi-Fi ON and Android ≤ 12 Location Services checks with direct Settings CTAs |
+| 💾 **Room Database Persistence (v6)** | Every message, quote-reply link, emoji reaction JSON, starred/pinned flag, edit/expiry timestamp, call log type, `message_id` receipt/queue state (`QUEUED`/`SENDING`/`SENT`/`DELIVERED`/`READ`/`FAILED`), `failure_reason`, and file attachment auto-saved locally via **Room** (`LanvoxDatabase` v6 with `MIGRATION_1_2` → `MIGRATION_5_6`) + reactive Kotlin `Flow` |
+| 📞 **WebRTC P2P Audio Call** | Background-resilient **WebRTC** (`io.github.webrtc-sdk:android`) Opus/SRTP voice calling inside a `microphone` foreground service with hardware AEC/NS/AGC, wake/Wi-Fi locks, floating live call timer overlay (`MM:SS` / `HH:MM:SS`), and notification Mute/Hangup controls |
 | 📹 **Direct 1:1 Video Call** | Live Camera2 JPEG-over-TCP video call (`8990`) + PiP preview + WebRTC audio + floating glassmorphic active call timer overlay (`● LIVE  00:00`); in multi-phone sessions (>2 phones), prompts you to pick the target peer and streams directly between caller and callee |
 | 🔀 **Camera Switch, Mute & Speaker** | Switch front/back camera during video calls and toggle mute/speakerphone |
 | 🌙 **Dark Mode & Cryo-Cyan HUD** | Obsidian Glassmorphism UI with ambient blurred orbs and bundled Space Grotesk / Plus Jakarta Sans / JetBrains Mono fonts |
-| 📖 **Onboarding & Standby Alerts** | First-launch tutorial plus `CallListenerService` background standby so incoming calls, messages, replies, reactions, pins, edits, files, and `ACK:` receipts work even when the app is closed |
-| 👥 **Per-Contact & Group Chats** | Conversations list (`ChatsActivity`) with true unread count badges, bold unread previews, live typing status, delivery/read ticks (`✓` / `✓✓`), and per-contact or Group Chat threads |
-| 🔄 **Auto-Reconnect** | Chat mesh links and audio/video call sockets automatically retry after transient drops or handovers |
+| 📖 **Onboarding & Standby Alerts** | First-launch tutorial plus `CallListenerService` (`connectedDevice` FGS) owning `LocalMeshDiscovery` & `ChatServerService` so closed-app calls, messages, and `ACK:` receipts work reliably |
+| 👥 **Per-Contact & Group Chats** | Conversations list (`ChatsActivity`) with true unread count badges, bold unread previews, live typing status, delivery/read/queued/failed ticks (`✓` / `✓✓` / `⏳` / `!`), and per-contact or Group Chat threads |
+| 🔄 **Resilient Auto-Reconnect & Heartbeats** | Local Wi-Fi/P2P socket binding (`NetworkBinder`), `10s` `PING:` / `25s` dead-peer timeout, exponential-backoff retries (`2s → 30s`), `WiFiDirectManager` `BUSY`/channel recovery, and pending-message queuing while handshakes complete |
 | 📤 **Export & Clear History** | Export all conversations to a `.txt` file in Downloads, delete one thread (long-press), or clear all history |
 
 ## How It Works
@@ -80,11 +80,11 @@ Requires Android 7.0 (API 24) or newer. This is a debug build, not from the Play
   - Per-peer status chips (`⏳` waiting, `↑ <peer> <pct>%`, `✓ <peer>`, `✕ <peer>`) in multi-phone Group Chat transfers
   - End-to-end `FILE_DONE:` / `FILE_FAIL:` confirmation from each recipient before marking completion.
 
-### Persistent Chat Storage (Room Database v5)
+### Persistent Chat Storage (Room Database v6)
 - Saved locally in `/data/data/com.example.lanvox/databases/lanvox_room_chat.db`:
-  - `ChatMessageEntity` (`@Entity(tableName = "messages")`): stores `text`, `is_sent`, `timestamp`, `peer_id`, `peer_name`, `sender_name`, `status`, `message_id` (indexed as `idx_messages_msg_id`), quote-reply columns (`reply_to_id`, `reply_to_sender`, `reply_to_text`), `reactions` JSON map, `is_starred`, `is_pinned`, `edited_at`, `expires_at`, `message_type` (`STANDARD` / `CALL_LOG`), and attachment columns (`attachment_name`, `attachment_mime`, `attachment_size`, `attachment_path`, `attachment_state`, `transfer_id`).
-  - `ChatMessageDao` (`@Dao`): reactive `Flow` message/conversation/pinned queries (`ConversationTuple` includes `lastStatus` and `unreadCount`), `updateReactionsById(...)`, `updateStarredById(...)`, `updatePinnedById(...)`, `updateEditedTextById(...)`, `purgeExpiredMessages(...)`, `updateOutgoingStatusByMessageIds(...)`, `getUnreadIncomingMessageIds(...)`, and `markIncomingThreadRead(...)`.
-  - `LanvoxDatabase` (`@Database(version = 5)`): non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_4_5`) preserve prior messages.
+  - `ChatMessageEntity` (`@Entity(tableName = "messages")`): stores `text`, `is_sent`, `timestamp`, `peer_id`, `peer_name`, `sender_name`, `status` (`QUEUED`, `SENDING`, `SENT`, `DELIVERED`, `READ`, `FAILED`), `failure_reason`, `message_id` (indexed as `idx_messages_msg_id`), quote-reply columns (`reply_to_id`, `reply_to_sender`, `reply_to_text`), `reactions` JSON map, `is_starred`, `is_pinned`, `edited_at`, `expires_at`, `message_type` (`STANDARD` / `CALL_LOG`), and attachment columns (`attachment_name`, `attachment_mime`, `attachment_size`, `attachment_path`, `attachment_state`, `transfer_id`).
+  - `ChatMessageDao` (`@Dao`): reactive `Flow` message/conversation/pinned queries (`ConversationTuple` includes `lastStatus`, `lastFailureReason`, and `unreadCount`), `updateReactionsById(...)`, `updateStarredById(...)`, `updatePinnedById(...)`, `updateEditedTextById(...)`, `purgeExpiredMessages(...)`, `updateOutgoingStatusByMessageIds(...)`, `updateOutgoingStatusAndReasonByMessageId(...)`, `getUnreadIncomingMessageIds(...)`, and `markIncomingThreadRead(...)`.
+  - `LanvoxDatabase` (`@Database(version = 6)`): non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_5_6`) preserve prior messages.
 
 ### Audio & Video Calling (1:1 Direct Calls Across 2+ Phones)
 - **Audio (`WebRtcAudioCallManager` & `AudioCallService`, port `8989`)**: Full-duplex WebRTC `PeerConnection` (`JavaAudioDeviceModule` with hardware AEC/NS/AGC, Opus DTLS-SRTP, NetEQ jitter buffer) over LAN ICE host candidates inside a `microphone` foreground service with wake/Wi-Fi locks and notification Mute/End controls.
@@ -178,21 +178,24 @@ app/src/main/java/com/example/wifip2pchat/
 ├── AvatarManager.kt                — Downscaled circular JPEG avatar storage, Base64 wire sync & reactive StateFlow updates
 ├── Envelope.kt                     — Wire envelope (`ENV|...|MID:<id>:<payload>`) builder & parser
 ├── PeerRegistry.kt                 — Multi-peer membership, presence, bio & IP registry across Wi-Fi Direct and LAN mesh
-├── LocalMeshDiscovery.kt           — Hostless LAN / Hotspot mDNS (`NSD`) service advertisement & discovery
-├── WiFiDirectManager.kt            — Wi-Fi Direct lifecycle, permission guards & session restore
+├── LocalMeshDiscovery.kt           — Hostless LAN / Hotspot mDNS (`NSD`) service advertisement, API 34+ info callbacks, 5s watchdog & bounded retry
+├── NetworkBinder.kt                — Tracks local Wi-Fi / P2P `Network` via `ConnectivityManager` and binds outbound TCP sockets
+├── ConnectionStateBus.kt           — Per-peer link state bus (`Discovering`..`Failed`), backoff schedule, heartbeat evaluator & handshake retry limiter
+├── PendingMessageQueue.kt          — Queues messages while peer keys/links settle and flushes automatically on handshake ready
+├── LineReaderUtil.kt               — Bounded UTF-8 socket line reader (`1 MB` cap) guarding against malformed oversized lines
+├── WiFiDirectManager.kt            — Wi-Fi Direct lifecycle, `BUSY` retries, `ChannelListener` recovery & permission guards
 ├── WiFiDirectBroadcastReceiver.kt  — P2P system event listener (Android 13+ compatible)
-├── ChatServerService.kt            — Symmetric multi-peer P2P mesh server/client router (8988) + MID dedup
-├── ChatClient.kt                   — Dedicated Group Owner uplink socket client (with auto-reconnect)
+├── ChatServerService.kt            — Symmetric multi-peer P2P mesh router (8988), 10s/25s heartbeat, exponential backoff & MID dedup
 ├── FileTransferManager.kt          — Binary TCP file server/relay (8991), direct host fetch & FileProvider helper
 ├── FileTransferTracker.kt          — Live ~10 Hz StateFlow progress & multi-peer status chip state
-├── CallListenerService.kt          — Standby foreground service: closed-app calls, messages, profiles, polls, nudges & ACKs
+├── CallListenerService.kt          — `connectedDevice` standby FGS: owns `LocalMeshDiscovery`, starts `ChatServerService`, closed-app calls & messages
 ├── BootReceiver.kt                 — Restarts the standby listener after device reboot/update
 ├── LastSession.kt                  — Remembers last session role, host IP & peer info
 ├── ChatMessage.kt                  — Domain ChatMessage model (`ReactionChip`, `DecodedReply`, `PollData`, `MessageStatus`)
 ├── PollModels.kt                   — Interactive poll JSON serialization, deterministic vote updates & summaries
 ├── ChatMessageEntity.kt            — Room @Entity table definition ("messages")
 ├── ChatMessageDao.kt               — Room @Dao queries (Flow & suspend), reactions, stars & unread count queries
-├── LanvoxDatabase.kt               — Room @Database v5 singleton ("lanvox_room_chat.db") with v1→v5 migrations
+├── LanvoxDatabase.kt               — Room @Database v6 singleton ("lanvox_room_chat.db") with v1→v6 migrations
 ├── ChatRepository.kt               — Repository layer, receipt transitions, pin/edit/expiry/poll/call-log mutations & Conversation model
 ├── ChatBus.kt                      — Foreground thread, message & auto-expiring typing indicator StateFlow bus
 ├── VoiceNoteManager.kt             — Push-to-Talk `.m4a` AAC recorder & single-track MediaPlayer playback StateFlow
@@ -251,17 +254,18 @@ app/src/main/java/com/example/wifip2pchat/
 | `FOREGROUND_SERVICE` | Keep call & listener services alive |
 | `FOREGROUND_SERVICE_MICROPHONE` | Android 14+ mic FG service |
 | `FOREGROUND_SERVICE_CAMERA` | Android 14+ camera FG service |
-| `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ standby listener FG service |
+| `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ fallback listener permission |
+| `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Android 14+/15+ P2P & LAN standby listener foreground service |
 | `RECEIVE_BOOT_COMPLETED` | Restart the standby listener after reboot |
 | `POST_NOTIFICATIONS` | Android 13+ incoming-call & message notifications |
 | `USE_FULL_SCREEN_INTENT` | Show the call card over the lock screen |
 | `WAKE_LOCK` | Keep Wi-Fi responsive while the screen is off |
-| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Prompt for reliable background receiving |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Prompt on first Discover/Connect for reliable background receiving |
 | `VIBRATE` | Ring vibration pattern |
 
 ## Troubleshooting
 
-- **No peers found**: Ensure Wi-Fi is ON and Wi-Fi P2P / location permissions are granted, or connect phones to the same Wi-Fi network / mobile hotspot for automatic `LocalMeshDiscovery`.
+- **No peers found**: Ensure Wi-Fi is ON and Location Services are enabled on Android ≤ 12 (the app prompts with a Settings shortcut if disabled), or connect phones to the same Wi-Fi network / mobile hotspot for automatic `LocalMeshDiscovery`.
 - **Can't start call**: Ensure at least one peer is connected (green status) before tapping call; when 2+ peers are connected in Group Chat, select the specific peer to call.
 - **Read receipt stuck on Delivered**: `Read` (`✓✓` mint) is sent only when the recipient actively opens and views the matching conversation in the foreground while connected.
 - **File transfer failed / can't open file**: Keep devices connected during transfer and ensure a compatible viewer app is installed (otherwise use the share sheet fallback).
@@ -273,9 +277,9 @@ app/src/main/java/com/example/wifip2pchat/
 - **Language**: Kotlin (AGP 9.1.1 built-in Kotlin, Gradle 9.3.1)
 - **Min SDK**: 24 (Android 7.0)
 - **Target SDK**: 34 (Android 14)
-- **Persistence**: AndroidX Room (`2.7.1`, schema v5 with `MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4` & `MIGRATION_4_5`) with KSP (`2.3.5`), AES-256-GCM at-rest column/file/pref encryption (`ENC1:` / `LVXE1` / `LVXB1`), `android:allowBackup="false"`, Repository pattern, and Kotlin `Flow` / `StateFlow`
+- **Persistence**: AndroidX Room (`2.7.1`, schema v6 with `MIGRATION_1_2` through `MIGRATION_5_6`) with KSP (`2.3.5`), AES-256-GCM at-rest column/file/pref encryption (`ENC1:` / `LVXE1` / `LVXB1`), `android:allowBackup="false"`, Repository pattern, and Kotlin `Flow` / `StateFlow`
 - **Cryptography**: `AndroidKeyStore` AES-256-GCM master key, ECDH P-256 (`secp256r1`), domain-separated ECDSA (`LANVOX-SIG-HANDSHAKE-V1` / `LANVOX-SIG-GROUP-V1` / `LANVOX-SIG-FILE-V1`), RFC 5869 HKDF-SHA256, AES-256-GCM (`E2E1:` / `E2EM:` / `E2ES:` / `LVV2` / `LVXE1`), directional call session keys, persisted group replay protection, WebRTC DTLS-SRTP, and 60-digit TOFU Safety Numbers
-- **Networking**: Symmetric encrypted TCP mesh (`8988`), Wi-Fi Direct + Android NSD (`_lanvox._tcp.`), nonce+ECDSA-authenticated encrypted streaming TCP binary file server/relay (`8991`), authenticated directional-key WebRTC audio signaling (`8989`), and authenticated directional-key Camera2 JPEG video (`8990`)
+- **Networking**: Symmetric encrypted TCP mesh (`8988`) with `NetworkBinder` socket pinning, `10s`/`25s` heartbeat detection, exponential-backoff reconnects, Wi-Fi Direct + Android NSD (`_lanvox._tcp.`), nonce+ECDSA-authenticated encrypted streaming TCP binary file server/relay (`8991`), authenticated directional-key WebRTC audio signaling (`8989`), and authenticated directional-key Camera2 JPEG video (`8990`)
 - **UI / UX**: Glassmorphism & Cryo-Cyan Orbital HUD aesthetic (`#050811` void, `#00F0FF` cryo-cyan, `#00F5A0` read-receipt mint), fitted adaptive launcher icon (`drawable/ic_launcher_foreground` safe-zone inset over `#00162B` + density `ic_launcher` / `ic_launcher_round` fallbacks) and centered `ic_brand_logo`, IG Direct / Messenger chat badge, `RadarView` conical sweep & sonar pulse, custom no-peers illustration, bundled `Space Grotesk`, `Plus Jakarta Sans`, & `JetBrains Mono` typography (`res/font/`), `MaterialProgressIndicator`, `BottomSheetDialog`, `RecyclerView` (`DiffUtil` + `ItemTouchHelper`), and ViewBinding
 
 ## License

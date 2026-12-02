@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 /**
  * Room Database holding locally persisted LANVOX chat history.
  */
-@Database(entities = [ChatMessageEntity::class], version = 5, exportSchema = false)
+@Database(entities = [ChatMessageEntity::class], version = 6, exportSchema = false)
 abstract class LanvoxDatabase : RoomDatabase() {
 
     abstract fun chatMessageDao(): ChatMessageDao
@@ -55,6 +55,12 @@ abstract class LanvoxDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN failure_reason TEXT")
+            }
+        }
+
         @Volatile
         private var instance: LanvoxDatabase? = null
 
@@ -65,7 +71,7 @@ abstract class LanvoxDatabase : RoomDatabase() {
                     LanvoxDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

@@ -184,6 +184,12 @@ object EncryptionInfoBottomSheet {
             btnVerifyToggle.setOnClickListener {
                 if (isBlocked) {
                     CryptoManager.acceptPendingKey(context, targetId)
+                    if (ChatServerService.isPeerConnected(targetId)) {
+                        val tr = PeerRegistry.peerForId(targetId)?.transport ?: "lan"
+                        ConnectionStateBus.markConnected(targetId, tr)
+                    }
+                    ChatServerService.flushPendingForPeer(targetId)
+                    ChatBus.notifyConnectionChanged(ChatServerService.hasConnectedPeers())
                     Toast.makeText(context, "New key accepted. Please verify Safety Number.", Toast.LENGTH_SHORT).show()
                 } else {
                     val next = !CryptoManager.isPeerVerified(context, targetId)

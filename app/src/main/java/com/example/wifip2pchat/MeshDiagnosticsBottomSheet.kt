@@ -17,6 +17,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -65,7 +66,10 @@ object MeshDiagnosticsBottomSheet {
             tvNodeMeta.text = "Node: ${PeerRegistry.selfId}\nIP: $ip · Role: $role"
         }
 
-        fun renderPeers(rttMap: Map<String, Long>) {
+        fun renderPeers(
+            rttMap: Map<String, Long>,
+            connStates: Map<String, ConnectionStateBus.PeerConnectionStatus>
+        ) {
             val peers = PeerRegistry.snapshot()
             tvPeersHeader.text = "LIVE MESH LINKS (${peers.size})"
             llPeersList.removeAllViews()
@@ -85,6 +89,7 @@ object MeshDiagnosticsBottomSheet {
             val mint = ContextCompat.getColor(context, R.color.status_online)
             val cyan = ContextCompat.getColor(context, R.color.brand_secondary)
             val amber = ContextCompat.getColor(context, R.color.status_discovering)
+            val red = ContextCompat.getColor(context, R.color.status_offline)
 
             peers.forEachIndexed { idx, peer ->
                 val row = LinearLayout(context).apply {
@@ -101,6 +106,15 @@ object MeshDiagnosticsBottomSheet {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
+                val connStatus = connStates[peer.id]
+                val statusLabel = connStatus?.displayChipLabel()
+                    ?: "Connected (${peer.transport.uppercase()})"
+                val statusColor = when (connStatus?.state) {
+                    ConnectionStateBus.PeerLinkState.CONNECTED -> mint
+                    ConnectionStateBus.PeerLinkState.FAILED -> red
+                    else -> amber
+                }
+
                 val tvName = TextView(context).apply {
                     text = peer.name.ifBlank { peer.id }
                     typeface = space
@@ -109,14 +123,22 @@ object MeshDiagnosticsBottomSheet {
                 }
                 val tvSub = TextView(context).apply {
                     val ipLabel = peer.ipAddress ?: "Relayed"
-                    val trLabel = peer.transport.uppercase()
-                    text = "$trLabel · $ipLabel"
+                    val trLabel = (connStatus?.transport ?: peer.transport).uppercase()
+                    val reconnects = connStatus?.reconnectCount ?: 0
+                    text = "$trLabel · $ipLabel · Reconnects: $reconnects"
                     typeface = mono
                     textSize = 11f
                     setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
                 }
+                val tvConnState = TextView(context).apply {
+                    text = statusLabel
+                    typeface = mono
+                    textSize = 10.5f
+                    setTextColor(statusColor)
+                }
                 infoCol.addView(tvName)
                 infoCol.addView(tvSub)
+                infoCol.addView(tvConnState)
 
                 val rtt = rttMap[peer.id]
                 val rttColor = when {
@@ -151,7 +173,7 @@ object MeshDiagnosticsBottomSheet {
         }
 
         refreshMeta()
-        renderPeers(MeshDiagnosticsBus.peerRttMs.value)
+        renderPeers(MeshDiagnosticsBus.peerRttMs.value, ConnectionStateBus.peerStates.value)
 
         // Immediately trigger a fresh ping when opening if peers exist
         MeshDiagnosticsBus.pingConnectedPeers()
@@ -169,13 +191,15 @@ object MeshDiagnosticsBottomSheet {
         }
 
         rttJob = scope.launch {
-            MeshDiagnosticsBus.peerRttMs.collect { map ->
-                renderPeers(map)
+            combine(MeshDiagnosticsBus.peerRttMs, ConnectionStateBus.peerStates) { rtts, states ->
+                rtts to states
+            }.collect { (rtts, states) ->
+                renderPeers(rtts, states)
             }
         }
         peerToken = PeerRegistry.addListener {
             refreshMeta()
-            renderPeers(MeshDiagnosticsBus.peerRttMs.value)
+            renderPeers(MeshDiagnosticsBus.peerRttMs.value, ConnectionStateBus.peerStates.value)
         }
 
         dialog.setOnDismissListener {

@@ -17,12 +17,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlin.coroutines.coroutineContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Always-on standby listener — lets LANVOX receive calls and messages
@@ -34,9 +33,8 @@ import java.net.Socket
  *    ("LANVOX is ready to receive calls"). Started on boot by
  *    [BootReceiver] and whenever the app opens.
  *
- *  • While the main app is alive (MainActivity static instance exists)
- *    the standby sleeps — the app's own ChatServerService / ChatClient
- *    own the chat channel.
+ *  • While the main app or [ChatServerService] is active, [ChatServerService]
+ *    owns port 8988 and manages all encrypted peer links.
  *
  *  • Once the app process is gone, the standby takes over the chat port:
  *      - Group Owner role → binds port [Constants.CHAT_PORT] and accepts
@@ -112,10 +110,15 @@ class CallListenerService : Service() {
         /** True while the standby is ringing for an incoming call. */
         fun hasPendingCall(): Boolean = pendingCallType != null
 
+        /** Update the NSD advertisement nickname while [CallListenerService] owns discovery. */
+        fun updateSelfName(selfId: String, newName: String) {
+            serviceInstance?.localMeshDiscovery?.updateSelfName(selfId, newName)
+        }
+
         /**
          * Send an E2EE control line (CALL_ACCEPT / CALL_REJECT / ACK / …) back to the
-         * peer over the standby channel. Used by IncomingCallActivity when
-         * the main app is not alive.
+         * peer over the standby channel or [ChatServerService]. Used by IncomingCallActivity
+         * and standby handlers when the main app is not alive.
          */
         fun sendControl(text: String, recipientId: String? = null): Boolean {
             val inst = serviceInstance ?: return false
@@ -130,6 +133,13 @@ class CallListenerService : Service() {
             if (target != Constants.RECIPIENT_BROADCAST && CryptoManager.isPeerKeyBlocked(inst.applicationContext, target)) {
                 Log.w(TAG, "Standby sendControl($target) blocked: peer key changed and pending")
                 return false
+            }
+            if (ChatServerService.running && !text.startsWith(Constants.ENVELOPE_PREFIX + Constants.ENVELOPE_DELIM)) {
+                return if (target == Constants.RECIPIENT_BROADCAST) {
+                    ChatServerService.sendBroadcast(text)
+                } else {
+                    ChatServerService.sendTo(target, text)
+                }
             }
             if (text.startsWith(Constants.ENVELOPE_PREFIX + Constants.ENVELOPE_DELIM)) {
                 return inst.writeLine(text)
@@ -186,7 +196,9 @@ class CallListenerService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var p2pManager: WifiP2pManager? = null
     private var p2pChannel: WifiP2pManager.Channel? = null
+    private val p2pReinitAttempted = AtomicBoolean(false)
     private var notificationManager: NotificationManager? = null
+    private var localMeshDiscovery: LocalMeshDiscovery? = null
 
     @Volatile
     private var lastAppAliveAt = 0L
@@ -196,14 +208,105 @@ class CallListenerService : Service() {
     override fun onCreate() {
         super.onCreate()
         CryptoManager.ensureInitialized(applicationContext)
+        NetworkBinder.init(applicationContext)
+        if (PeerRegistry.selfId == "UNKNOWN") {
+            PeerRegistry.selfId = DeviceIdentity.getId(applicationContext)
+        }
+        if (PeerRegistry.selfName == "This device" || PeerRegistry.selfName.isBlank()) {
+            PeerRegistry.selfName = DeviceIdentity.defaultDeviceName(applicationContext)
+        }
         serviceInstance = this
         notificationManager = getSystemService(NotificationManager::class.java)
         createNotificationChannels()
         startForeground(NOTIF_STANDBY_ID, buildStandbyNotification())
         acquireWifiLock()
         initP2p()
+        startMeshInfrastructure()
         startWatchdog()
-        Log.d(TAG, "Standby listener running — calls can arrive while app is closed")
+        Log.d(TAG, "Standby listener running — mesh server & NSD active even while app is closed")
+    }
+
+    private fun startMeshInfrastructure() {
+        ChatServerService.onStandbyMessageReceived = { env ->
+            scope.launch {
+                val resolvedSenderId = env.senderId.takeIf { it.isNotBlank() && it != "legacy" } ?: "unknown"
+                val resolvedSenderName = env.senderName.takeIf { it.isNotBlank() && it != "Unknown" }
+                    ?: PeerRegistry.nameFor(resolvedSenderId)
+                    ?: "LanVox contact"
+                handleDecryptedStandbyPayload(
+                    senderId = resolvedSenderId,
+                    senderName = resolvedSenderName,
+                    recipientId = env.recipientId,
+                    msgId = env.msgId,
+                    decryptedPayload = env.payload
+                )
+            }
+        }
+        try {
+            startService(Intent(applicationContext, ChatServerService::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not start ChatServerService from listener: ${e.message}")
+        }
+
+        localMeshDiscovery?.stop()
+        localMeshDiscovery = LocalMeshDiscovery(
+            context = applicationContext,
+            onPeerDiscovered = { peerId, peerName, hostIp, _ ->
+                if (peerId == PeerRegistry.selfId) return@LocalMeshDiscovery
+                val existing = PeerRegistry.peerForId(peerId)
+                PeerRegistry.upsert(
+                    PeerRegistry.Peer(
+                        id = peerId,
+                        name = peerName,
+                        isGroupOwner = false,
+                        ipAddress = hostIp,
+                        transport = "lan",
+                        publicKeyB64 = existing?.publicKeyB64
+                            ?: CryptoManager.getPeerPublicKeyB64(applicationContext, peerId)
+                    )
+                )
+                if (!ChatServerService.isPeerConnected(peerId)) {
+                    ConnectionStateBus.updateState(peerId, ConnectionStateBus.PeerLinkState.DISCOVERING, "lan")
+                }
+                if (ChatServerService.running) {
+                    if (PeerRegistry.selfId < peerId) {
+                        ChatServerService.connectToPeer(
+                            hostIp = hostIp,
+                            peerIdHint = peerId,
+                            peerNameHint = peerName,
+                            isGroupOwnerUplink = false,
+                            transport = "lan"
+                        )
+                    } else {
+                        scope.launch {
+                            delay(6_000L)
+                            if (!ChatServerService.isPeerConnected(peerId) && ChatServerService.running) {
+                                Log.d(TAG, "Higher-id standby delayed connect to NSD peer $peerId ($hostIp)")
+                                ChatServerService.connectToPeer(
+                                    hostIp = hostIp,
+                                    peerIdHint = peerId,
+                                    peerNameHint = peerName,
+                                    isGroupOwnerUplink = false,
+                                    transport = "lan"
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            onPeerLost = { peerId ->
+                if (ChatServerService.isPeerConnected(peerId)) {
+                    Log.d(TAG, "Ignoring NSD onPeerLost for $peerId — TCP connection is still live")
+                    return@LocalMeshDiscovery
+                }
+                val peer = PeerRegistry.peerForId(peerId)
+                if (peer?.transport == "lan") {
+                    ChatServerService.cancelOutbound(peerId)
+                    PeerRegistry.remove(peerId)
+                    ConnectionStateBus.clearPeer(peerId)
+                }
+            }
+        ).also { it.start(PeerRegistry.selfId, PeerRegistry.selfName) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -211,6 +314,13 @@ class CallListenerService : Service() {
             ACTION_MAIN_APP_ACTIVE -> {
                 Log.d(TAG, "Main app active — releasing standby channel")
                 closeStandbySockets()
+                if (!ChatServerService.running) {
+                    try {
+                        startService(Intent(applicationContext, ChatServerService::class.java))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "ChatServerService start on app active failed: ${e.message}")
+                    }
+                }
             }
             ACTION_DECLINE_CALL -> {
                 Log.d(TAG, "Call declined from the notification")
@@ -226,6 +336,9 @@ class CallListenerService : Service() {
     }
 
     override fun onDestroy() {
+        ChatServerService.onStandbyMessageReceived = null
+        localMeshDiscovery?.stop()
+        localMeshDiscovery = null
         scope.cancel()
         closeStandbySockets()
         CallRingtoneManager.stopRinging()
@@ -240,13 +353,31 @@ class CallListenerService : Service() {
     // ======================== Watchdog ========================
 
     /**
-     * Master loop: decides what the standby should be doing based on
-     * whether the app UI is alive and on the live WiFi Direct state.
+     * Master loop: ensures P2P client uplinks stay connected via [ChatServerService] when the
+     * mesh service is active, or falls back to raw standby sockets if [ChatServerService] is down.
      */
     private fun startWatchdog() {
         scope.launch {
             while (isActive) {
                 try {
+                    if (ChatServerService.running) {
+                        closeStandbySockets()
+                        val info = queryConnectionInfo()
+                        if (info != null && info.groupFormed && !info.isGroupOwner) {
+                            val goIp = info.groupOwnerAddress?.hostAddress
+                            if (!goIp.isNullOrBlank() && !ChatServerService.isPeerConnectedByIp(goIp)) {
+                                Log.d(TAG, "Watchdog connecting P2P GO uplink via ChatServerService -> $goIp")
+                                ChatServerService.connectToPeer(
+                                    hostIp = goIp,
+                                    isGroupOwnerUplink = true,
+                                    transport = "p2p"
+                                )
+                            }
+                        }
+                        delay(3_000)
+                        continue
+                    }
+
                     if (MainActivity.isAppUiAlive()) {
                         lastAppAliveAt = System.currentTimeMillis()
                         delay(1_500)
@@ -353,7 +484,7 @@ class CallListenerService : Service() {
         val guard = startAppAliveGuard()
 
         try {
-            val sock = Socket()
+            val sock = NetworkBinder.createSocket(goAddress)
             sock.connect(InetSocketAddress(goAddress, Constants.CHAT_PORT), 4_000)
             FileTransferManager.configureSession(applicationContext, isGroupOwner = false, hostAddress = goAddress)
             Log.d(TAG, "Standby: connected to group owner at $goAddress")
@@ -431,10 +562,15 @@ class CallListenerService : Service() {
 
     private suspend fun readFrom(sock: Socket) {
         try {
-            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), "UTF-8"))
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                line?.let { dispatchLine(it) }
+            val input = sock.getInputStream()
+            while (coroutineContext.isActive && !sock.isClosed) {
+                val line = try {
+                    LineReaderUtil.readLineBounded(input)
+                } catch (e: LineTooLongException) {
+                    Log.w(TAG, "Standby rejected oversized line: ${e.message}")
+                    break
+                } ?: break
+                dispatchLine(line)
             }
             Log.d(TAG, "Standby: peer stream ended")
         } catch (e: Exception) {
@@ -580,6 +716,22 @@ class CallListenerService : Service() {
             return
         }
 
+        handleDecryptedStandbyPayload(
+            senderId = senderId,
+            senderName = senderName,
+            recipientId = recipientId,
+            msgId = env.msgId,
+            decryptedPayload = decryptedPayload
+        )
+    }
+
+    private fun handleDecryptedStandbyPayload(
+        senderId: String,
+        senderName: String,
+        recipientId: String,
+        msgId: String?,
+        decryptedPayload: String
+    ) {
         val (ttlSeconds, payload) = ChatMessage.decodeTtlPayload(decryptedPayload)
         val expiresAt = ttlSeconds?.let { System.currentTimeMillis() + it * 1000L }
 
@@ -724,7 +876,7 @@ class CallListenerService : Service() {
                         senderId = senderId,
                         senderName = senderName,
                         recipientId = recipientId,
-                        msgId = env?.msgId,
+                        msgId = msgId,
                         replyToId = decoded.replyToId,
                         replyToSender = decoded.replySender,
                         replyToText = decoded.replySnippet,
@@ -734,10 +886,10 @@ class CallListenerService : Service() {
             }
             payload.startsWith(Constants.MSG_TYPE_TEXT) -> {
                 val cleanText = payload.removePrefix(Constants.MSG_TYPE_TEXT)
-                onIncomingText(cleanText, senderId, senderName, recipientId, env?.msgId, expiresAt = expiresAt)
+                onIncomingText(cleanText, senderId, senderName, recipientId, msgId, expiresAt = expiresAt)
             }
             payload.startsWith(Constants.MSG_TYPE_FILE) -> {
-                onIncomingFile(payload, senderId, senderName, recipientId, env?.msgId, expiresAt = expiresAt)
+                onIncomingFile(payload, senderId, senderName, recipientId, msgId, expiresAt = expiresAt)
             }
             payload.startsWith(Constants.MSG_TYPE_FILE_DONE) -> {
                 val transferId = payload.removePrefix(Constants.MSG_TYPE_FILE_DONE).trim()
@@ -793,7 +945,7 @@ class CallListenerService : Service() {
             payload.startsWith(Constants.MSG_TYPE_POLL) -> {
                 val poll = PollData.fromWirePayload(payload)
                 if (poll != null) {
-                    onIncomingPoll(poll, senderId, senderName, recipientId, env?.msgId, expiresAt)
+                    onIncomingPoll(poll, senderId, senderName, recipientId, msgId, expiresAt)
                 }
             }
             payload.startsWith(Constants.MSG_TYPE_POLL_VOTE) -> {
@@ -1256,8 +1408,13 @@ class CallListenerService : Service() {
     private fun acquireWifiLock() {
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            val lock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lanvox:listener")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(mode, "lanvox:listener")
             lock.setReferenceCounted(false)
             lock.acquire()
             wifiLock = lock
@@ -1269,7 +1426,17 @@ class CallListenerService : Service() {
     private fun initP2p() {
         try {
             p2pManager = getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
-            p2pChannel = p2pManager?.initialize(this, mainLooper, null)
+            p2pChannel = p2pManager?.initialize(this, mainLooper) {
+                Log.w(TAG, "Standby P2P channel disconnected")
+                if (p2pReinitAttempted.compareAndSet(false, true)) {
+                    Log.d(TAG, "Re-initializing standby P2P channel once")
+                    try {
+                        p2pChannel = p2pManager?.initialize(this, mainLooper, null)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Standby P2P channel re-init failed: ${e.message}")
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "P2P init failed: ${e.message}")
         }

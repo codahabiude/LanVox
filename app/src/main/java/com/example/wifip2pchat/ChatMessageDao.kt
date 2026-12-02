@@ -18,7 +18,8 @@ data class ConversationTuple(
     val lastStatus: String?,
     val lastTimestamp: Long,
     val messageCount: Int,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val lastFailureReason: String? = null
 )
 
 /**
@@ -69,7 +70,10 @@ interface ChatMessageDao {
               ORDER BY m2.timestamp DESC, m2._id DESC LIMIT 1) AS lastStatus,
             MAX(m.timestamp) AS lastTimestamp,
             COUNT(*) AS messageCount,
-            SUM(CASE WHEN m.is_sent = 0 AND m.status != 'READ' THEN 1 ELSE 0 END) AS unreadCount
+            SUM(CASE WHEN m.is_sent = 0 AND m.status != 'READ' THEN 1 ELSE 0 END) AS unreadCount,
+            (SELECT m2.failure_reason FROM messages m2
+              WHERE m2.peer_id = m.peer_id
+              ORDER BY m2.timestamp DESC, m2._id DESC LIMIT 1) AS lastFailureReason
         FROM messages m
         WHERE m.peer_id IS NOT NULL AND m.peer_id != ''
         GROUP BY m.peer_id
@@ -95,7 +99,10 @@ interface ChatMessageDao {
               ORDER BY m2.timestamp DESC, m2._id DESC LIMIT 1) AS lastStatus,
             MAX(m.timestamp) AS lastTimestamp,
             COUNT(*) AS messageCount,
-            SUM(CASE WHEN m.is_sent = 0 AND m.status != 'READ' THEN 1 ELSE 0 END) AS unreadCount
+            SUM(CASE WHEN m.is_sent = 0 AND m.status != 'READ' THEN 1 ELSE 0 END) AS unreadCount,
+            (SELECT m2.failure_reason FROM messages m2
+              WHERE m2.peer_id = m.peer_id
+              ORDER BY m2.timestamp DESC, m2._id DESC LIMIT 1) AS lastFailureReason
         FROM messages m
         WHERE m.peer_id IS NOT NULL AND m.peer_id != ''
         GROUP BY m.peer_id
@@ -164,6 +171,17 @@ interface ChatMessageDao {
         messageIds: List<String>,
         newStatus: String,
         fromStatuses: List<String>
+    ): Int
+
+    @Query(
+        "UPDATE messages SET status = :newStatus, failure_reason = :failureReason " +
+            "WHERE peer_id = :peerId AND is_sent = 1 AND message_id = :messageId"
+    )
+    suspend fun updateOutgoingStatusAndReasonByMessageId(
+        peerId: String,
+        messageId: String,
+        newStatus: String,
+        failureReason: String?
     ): Int
 
     @Query(

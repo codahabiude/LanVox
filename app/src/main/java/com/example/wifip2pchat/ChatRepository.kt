@@ -21,7 +21,8 @@ data class Conversation(
     val lastTimestamp: Long,
     val messageCount: Int,
     val lastStatus: MessageStatus = MessageStatus.NONE,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val lastFailureReason: String? = null
 )
 
 /**
@@ -136,7 +137,8 @@ class ChatRepository(
             isPinned = if (message.isPinned) 1 else 0,
             editedAt = message.editedAt,
             expiresAt = message.expiresAt,
-            messageType = message.messageType
+            messageType = message.messageType,
+            failureReason = message.failureReason
         )
         return dao.insertMessage(entity)
     }
@@ -349,6 +351,21 @@ class ChatRepository(
         }
     }
 
+    suspend fun updateOutgoingStatusAndReasonByMessageId(
+        peerId: String,
+        messageId: String,
+        newStatus: MessageStatus,
+        failureReason: String? = null
+    ) {
+        if (peerId.isBlank() || messageId.isBlank()) return
+        dao.updateOutgoingStatusAndReasonByMessageId(
+            peerId = peerId,
+            messageId = messageId,
+            newStatus = newStatus.name,
+            failureReason = failureReason
+        )
+    }
+
     suspend fun getUnreadIncomingMessageIds(peerId: String): List<String> {
         if (peerId.isBlank()) return emptyList()
         return dao.getUnreadIncomingMessageIds(peerId)
@@ -435,7 +452,8 @@ class ChatRepository(
             isPinned = isPinned == 1,
             editedAt = editedAt,
             expiresAt = expiresAt,
-            messageType = messageType
+            messageType = messageType,
+            failureReason = failureReason
         )
     }
 
@@ -451,7 +469,8 @@ class ChatRepository(
             lastTimestamp = lastTimestamp,
             messageCount = messageCount,
             lastStatus = parsedLastStatus,
-            unreadCount = unreadCount
+            unreadCount = unreadCount,
+            lastFailureReason = lastFailureReason
         )
     }
 }

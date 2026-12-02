@@ -99,6 +99,21 @@
             android:textSize="10sp"
             android:textColor="@color/text_tertiary"
             android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvPeerConnChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="2dp"
+            android:fontFamily="@font/jetbrains_mono"
+            android:textSize="10sp"
+            android:textColor="@color/status_discovering"
+            android:background="@drawable/bg_reaction_chip"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="Discovering" />
     </LinearLayout>
 
     <LinearLayout

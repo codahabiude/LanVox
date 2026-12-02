@@ -495,6 +495,12 @@ class ChatActivity : AppCompatActivity() {
                     }
                 }
                 launch {
+                    ConnectionStateBus.peerStates.collect {
+                        updateConnectionUi()
+                        updateKeyBlockedBanner()
+                    }
+                }
+                launch {
                     while (isActive) {
                         chatRepository.purgeExpiredMessages()
                         delay(4_000L)
@@ -750,7 +756,11 @@ class ChatActivity : AppCompatActivity() {
         typingHandler.removeCallbacks(stopTypingRunnable)
         if (isTypingSent) emitTypingState(false)
 
-        if (!MainActivity.isConnectedStatic()) {
+        val pid = peerId
+        val isGroupChat = pid == Constants.GROUP_PEER_ID
+        val hasKnownOrReconnectingPeer = isGroupChat || (pid != null && (MainActivity.currentPeerMatches(pid) || PeerRegistry.peerForId(pid) != null || ConnectionStateBus.statusFor(pid) != null))
+
+        if (!MainActivity.isConnectedStatic() && !hasKnownOrReconnectingPeer) {
             Snackbar.make(
                 chatRoot,
                 "Not connected — connect to a group on the main screen first",
@@ -759,24 +769,11 @@ class ChatActivity : AppCompatActivity() {
             return
         }
 
-        val isGroupChat = peerId == Constants.GROUP_PEER_ID
-        val pid = peerId
         val recipient: String = when {
             isGroupChat -> Constants.RECIPIENT_BROADCAST
             pid != null -> pid
             else -> {
                 Snackbar.make(chatRoot, "Invalid conversation", Snackbar.LENGTH_SHORT).show()
-                return
-            }
-        }
-
-        if (!isGroupChat && pid != null && !MainActivity.currentPeerMatches(pid)) {
-            if (PeerRegistry.nameFor(pid) == null) {
-                Snackbar.make(
-                    chatRoot,
-                    "That peer is not in the group right now",
-                    Snackbar.LENGTH_LONG
-                ).show()
                 return
             }
         }
@@ -805,27 +802,45 @@ class ChatActivity : AppCompatActivity() {
         val ttlSeconds = EphemeralPrefs.getTtlSeconds(this, pid)
         val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
 
+        val tempMsgId = Envelope.newMessageId()
+        val sendResult = if (quote != null) {
+            MainActivity.transmitReplyToWithResult(recipient, replyTargetId, replySender, replySnippet, text, tempMsgId, ttlSeconds)
+        } else {
+            MainActivity.transmitMessageToWithResult(recipient, text, tempMsgId, ttlSeconds)
+        }
+        if (sendResult == ChatServerService.SendResult.BLOCKED) {
+            updateKeyBlockedBanner()
+            checkPeerKeyBlockedOrWarn()
+            return
+        }
+        val msgStatus = when (sendResult) {
+            ChatServerService.SendResult.SENT -> MessageStatus.SENT
+            ChatServerService.SendResult.QUEUED -> MessageStatus.QUEUED
+            ChatServerService.SendResult.FAILED,
+            ChatServerService.SendResult.BLOCKED -> MessageStatus.FAILED
+        }
+        val failReason = if (msgStatus == MessageStatus.FAILED) "Not connected" else null
+        if (sendResult == ChatServerService.SendResult.FAILED && !MainActivity.isConnectedStatic()) {
+            Snackbar.make(chatRoot, "Failed to send — no live channel", Snackbar.LENGTH_SHORT).show()
+            return
+        }
+
         val message = ChatMessage(
             text = text,
             isSentByMe = true,
+            status = msgStatus,
+            failureReason = failReason,
+            messageId = tempMsgId,
             replyToMessageId = replyTargetId,
             replyToSender = replySender,
             replyToText = replySnippet,
             expiresAt = expiresAt
         )
-        val transmitted = if (quote != null) {
-            MainActivity.transmitReplyTo(recipient, replyTargetId, replySender, replySnippet, text, message.messageId, ttlSeconds)
-        } else {
-            MainActivity.transmitMessageTo(recipient, text, message.messageId, ttlSeconds)
-        }
-        if (!transmitted) {
-            Snackbar.make(chatRoot, "Failed to send — no live channel", Snackbar.LENGTH_SHORT).show()
-            return
-        }
 
         lifecycleScope.launch {
             chatRepository.insertMessage(message, peerId, peerName)
         }
+        updateConnectionUi()
         cancelReplyOrEdit()
         etMessage.text.clear()
         if (searchQueryFlow.value.isNotBlank()) {
@@ -956,21 +971,35 @@ class ChatActivity : AppCompatActivity() {
         PollCreatorDialog.show(this) { poll ->
             val ttlSeconds = EphemeralPrefs.getTtlSeconds(this, pid)
             val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
+            val msgId = Envelope.newMessageId()
+            val sendResult = if (MainActivity.isConnectedStatic() || ChatServerService.running) {
+                MainActivity.sendPollToWithResult(recipient, poll, msgId, ttlSeconds)
+            } else {
+                ChatServerService.SendResult.FAILED
+            }
+            if (sendResult == ChatServerService.SendResult.BLOCKED) {
+                updateKeyBlockedBanner()
+                checkPeerKeyBlockedOrWarn()
+                return@show
+            }
+            val msgStatus = when (sendResult) {
+                ChatServerService.SendResult.SENT -> MessageStatus.SENT
+                ChatServerService.SendResult.QUEUED -> MessageStatus.QUEUED
+                else -> MessageStatus.FAILED
+            }
             val msg = ChatMessage(
                 text = poll.toJsonString(),
                 isSentByMe = true,
+                status = msgStatus,
+                failureReason = if (msgStatus == MessageStatus.FAILED) "Not connected" else null,
+                messageId = msgId,
                 expiresAt = expiresAt,
                 messageType = ChatMessage.TYPE_POLL
             )
-            if (MainActivity.isConnectedStatic()) {
-                val sent = MainActivity.sendPollTo(recipient, poll, msg.messageId, ttlSeconds)
-                if (!sent) {
-                    Snackbar.make(chatRoot, "Failed to transmit poll — saved locally", Snackbar.LENGTH_SHORT).show()
-                }
-            }
             lifecycleScope.launch {
                 chatRepository.insertMessage(msg, pid, peerName)
             }
+            updateConnectionUi()
             ChatBus.notifyMessageSaved(msg, pid)
         }
     }
@@ -1053,8 +1082,27 @@ class ChatActivity : AppCompatActivity() {
             val label = DeviceIdentity.statusDisplayLabel(p.presenceStatus)
             if (!p.bio.isNullOrBlank()) "$label · ${p.bio}" else "$label · $encTag"
         } ?: "online · $encTag"
+        val linkStatus = if (!pid.isNullOrBlank() && pid != Constants.GROUP_PEER_ID) {
+            ConnectionStateBus.statusFor(pid)
+        } else {
+            null
+        }
+        val anyGroupSecuring = pid == Constants.GROUP_PEER_ID && (
+            PendingMessageQueue.hasPendingFor(pid) ||
+                ConnectionStateBus.peerStates.value.values.any {
+                    it.state == ConnectionStateBus.PeerLinkState.SECURING ||
+                        it.state == ConnectionStateBus.PeerLinkState.RECONNECTING
+                }
+            )
+        val isSecuring = (pid != null && (PendingMessageQueue.hasPendingFor(pid) ||
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.SECURING)) || anyGroupSecuring
+
         tvPeerStatus.text = when {
             typingLabel != null -> typingLabel
+            isSecuring -> "${getString(R.string.status_securing_connection)}$ttlSuffix"
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.RECONNECTING -> "${linkStatus.displayChipLabel()}$ttlSuffix"
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.CONNECTING -> "${linkStatus.displayChipLabel()}$ttlSuffix"
+            linkStatus?.state == ConnectionStateBus.PeerLinkState.FAILED -> "${linkStatus.displayChipLabel()}$ttlSuffix"
             pid == Constants.GROUP_PEER_ID -> "${PeerRegistry.snapshotIncludingSelf().size} members · E2EE$ttlSuffix"
             liveWithThisPeer -> "$presenceDetail$ttlSuffix"
             else -> "offline · encrypted vault$ttlSuffix"

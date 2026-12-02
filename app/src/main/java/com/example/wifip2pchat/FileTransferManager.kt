@@ -277,7 +277,7 @@ object FileTransferManager {
                         }
                         try {
                             val targetPort = filePortOverrideForTest ?: Constants.FILE_PORT
-                            Socket().use { upstream ->
+                            NetworkBinder.createSocket(targetIp).use { upstream ->
                                 upstream.soTimeout = SOCKET_TIMEOUT_MS
                                 upstream.tcpNoDelay = true
                                 upstream.connect(InetSocketAddress(targetIp, targetPort), CONNECT_TIMEOUT_MS)
@@ -616,7 +616,7 @@ object FileTransferManager {
     ): Boolean = withContext(Dispatchers.IO) {
         if (!file.exists() || file.length() <= 0L) return@withContext false
         runCatching {
-            Socket().use { socket ->
+            NetworkBinder.createSocket(host).use { socket ->
                 socket.soTimeout = SOCKET_TIMEOUT_MS
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
@@ -652,7 +652,7 @@ object FileTransferManager {
         repeat(attempts) { attempt ->
             val tmp = File(dir, "${destFile.name}.tmp")
             try {
-                Socket().use { socket ->
+                NetworkBinder.createSocket(connectHost).use { socket ->
                     socket.soTimeout = SOCKET_TIMEOUT_MS
                     socket.tcpNoDelay = true
                     socket.connect(InetSocketAddress(connectHost, port), CONNECT_TIMEOUT_MS)

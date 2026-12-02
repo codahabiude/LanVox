@@ -123,6 +123,23 @@ class ChatsAdapter(
                             ivTick.setColorFilter(ContextCompat.getColor(ctx, R.color.tick_delivered))
                             ivTick.contentDescription = ctx.getString(R.string.status_msg_delivered)
                         }
+                        MessageStatus.QUEUED -> {
+                            ivTick.setImageResource(R.drawable.ic_timer)
+                            ivTick.setColorFilter(ContextCompat.getColor(ctx, R.color.status_discovering))
+                            ivTick.contentDescription = ctx.getString(R.string.status_msg_queued)
+                        }
+                        MessageStatus.SENDING -> {
+                            ivTick.setImageResource(R.drawable.ic_timer)
+                            ivTick.setColorFilter(ContextCompat.getColor(ctx, R.color.status_discovering))
+                            ivTick.contentDescription = ctx.getString(R.string.status_msg_sending)
+                        }
+                        MessageStatus.FAILED -> {
+                            ivTick.setImageResource(R.drawable.ic_close)
+                            ivTick.setColorFilter(ContextCompat.getColor(ctx, R.color.status_offline))
+                            ivTick.contentDescription = conversation.lastFailureReason
+                                ?: ctx.getString(R.string.status_msg_failed)
+                            tvPreview.setTextColor(ContextCompat.getColor(ctx, R.color.status_offline))
+                        }
                         else -> {
                             ivTick.setImageResource(R.drawable.ic_check)
                             ivTick.setColorFilter(ContextCompat.getColor(ctx, R.color.tick_sent))

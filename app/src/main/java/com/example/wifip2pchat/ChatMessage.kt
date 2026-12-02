@@ -12,15 +12,21 @@ import java.util.UUID
  * Delivery/read state for outgoing chat messages.
  *
  *  - [NONE]      — incoming message (ticks hidden)
- *  - [SENT]      — saved locally / dispatched
+ *  - [QUEUED]    — waiting for peer handshake / connection recovery
+ *  - [SENDING]   — actively transmitting
+ *  - [SENT]      — dispatched to peer socket
  *  - [DELIVERED] — acknowledged by the peer
  *  - [READ]      — seen by the peer
+ *  - [FAILED]    — failed to send (see failureReason)
  */
 enum class MessageStatus {
     NONE,
+    QUEUED,
+    SENDING,
     SENT,
     DELIVERED,
-    READ
+    READ,
+    FAILED
 }
 
 /**
@@ -79,7 +85,8 @@ data class ChatMessage(
     val isPinned: Boolean = false,
     val editedAt: Long? = null,
     val expiresAt: Long? = null,
-    val messageType: String = TYPE_STANDARD
+    val messageType: String = TYPE_STANDARD,
+    val failureReason: String? = null
 ) {
     val isFileMessage: Boolean
         get() = !attachmentName.isNullOrBlank()

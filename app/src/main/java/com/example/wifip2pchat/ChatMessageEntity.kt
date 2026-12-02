@@ -65,5 +65,7 @@ data class ChatMessageEntity(
     @ColumnInfo(name = "expires_at")
     val expiresAt: Long? = null,
     @ColumnInfo(name = "message_type")
-    val messageType: String = ChatMessage.TYPE_STANDARD
+    val messageType: String = ChatMessage.TYPE_STANDARD,
+    @ColumnInfo(name = "failure_reason")
+    val failureReason: String? = null
 )

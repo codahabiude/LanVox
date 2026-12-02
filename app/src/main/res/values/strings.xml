@@ -81,9 +81,15 @@
     <string name="action_disconnect_peer_sub">Close the active Wi-Fi Direct session</string>
     <string name="action_clear_history">Delete All Chat History</string>
     <string name="action_clear_history_sub">Permanently wipe saved messages from this phone</string>
+    <string name="status_msg_queued">Queued</string>
+    <string name="status_msg_sending">Sending…</string>
     <string name="status_msg_sent">Sent</string>
     <string name="status_msg_delivered">Delivered</string>
     <string name="status_msg_read">Read</string>
+    <string name="status_msg_failed">Failed</string>
+    <string name="status_securing_connection">Securing connection…</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="key_changed_banner_short">⚠️ Contact\'s security key changed — verify to continue</string>
     <string name="call_timer_default">00:00</string>
     <string name="call_timer_live">LIVE</string>
     <string name="call_timer_ringing">RINGING</string>

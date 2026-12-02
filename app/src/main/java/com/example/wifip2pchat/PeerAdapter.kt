@@ -46,6 +46,7 @@ class PeerAdapter(
     class PeerViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView? = itemView.findViewById(R.id.tvDeviceName)
         private val tvStatus: TextView? = itemView.findViewById(R.id.tvDeviceStatus)
+        private val tvConnChip: TextView? = itemView.findViewById(R.id.tvPeerConnChip)
         private val tvAvatarInitial: TextView? = itemView.findViewById(R.id.tvAvatarInitial)
         private val ivPeerAvatar: ImageView? = itemView.findViewById(R.id.ivPeerAvatar)
         private val viewPresenceDot: View? = itemView.findViewById(R.id.viewPeerPresenceDot)
@@ -67,11 +68,37 @@ class PeerAdapter(
             } ?: "Strong signal"
             tvStatus?.text = "$statusStr · $presenceSuffix"
 
+            val resolvedId = matchedPeer?.id ?: device.deviceAddress
+            val busStatus = ConnectionStateBus.statusFor(resolvedId)
+            val chipLabel = busStatus?.displayChipLabel() ?: when (device.status) {
+                WifiP2pDevice.CONNECTED -> "Connected (${matchedPeer?.transport?.uppercase() ?: "P2P"})"
+                WifiP2pDevice.FAILED -> "Failed"
+                else -> "Discovering"
+            }
+            val chipColorRes = when (busStatus?.state) {
+                ConnectionStateBus.PeerLinkState.CONNECTED -> R.color.status_online
+                ConnectionStateBus.PeerLinkState.FAILED -> R.color.status_offline
+                ConnectionStateBus.PeerLinkState.CONNECTING,
+                ConnectionStateBus.PeerLinkState.SECURING,
+                ConnectionStateBus.PeerLinkState.RECONNECTING,
+                ConnectionStateBus.PeerLinkState.DISCOVERING -> R.color.status_discovering
+                null -> when (device.status) {
+                    WifiP2pDevice.CONNECTED -> R.color.status_online
+                    WifiP2pDevice.FAILED -> R.color.status_offline
+                    else -> R.color.status_discovering
+                }
+            }
+            tvConnChip?.apply {
+                visibility = View.VISIBLE
+                text = chipLabel
+                setTextColor(androidx.core.content.ContextCompat.getColor(itemView.context, chipColorRes))
+            }
+
             AvatarManager.bindAvatar(
                 context = itemView.context,
                 imageView = ivPeerAvatar,
                 initialView = tvAvatarInitial,
-                peerId = matchedPeer?.id ?: device.deviceAddress,
+                peerId = resolvedId,
                 displayName = displayName
             )
             val isOnline = device.status != WifiP2pDevice.UNAVAILABLE &&

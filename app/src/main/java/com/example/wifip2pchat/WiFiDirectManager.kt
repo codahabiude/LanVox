@@ -14,6 +14,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Centralized manager for all Wi-Fi Direct operations:
@@ -30,6 +33,7 @@ class WiFiDirectManager(
 ) {
     companion object {
         private const val TAG = "WiFiDirectManager"
+        private val BUSY_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 3_000L)
 
         /**
          * Returns true if the runtime permission required for Wi-Fi Direct peer
@@ -59,9 +63,11 @@ class WiFiDirectManager(
         fun onConnected(info: WifiP2pInfo?)
         fun onDisconnected()
         fun onConnectionFailed(reason: String)
+        fun onChannelReinitialized(manager: WifiP2pManager, channel: WifiP2pManager.Channel) {}
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val reinitializingChannel = AtomicBoolean(false)
 
     var manager: WifiP2pManager? = null
         private set
@@ -88,6 +94,34 @@ class WiFiDirectManager(
 
     private var peers: List<WifiP2pDevice> = emptyList()
 
+    private val channelListener: WifiP2pManager.ChannelListener = WifiP2pManager.ChannelListener {
+        Log.w(TAG, "Wi-Fi Direct channel disconnected by framework")
+        if (reinitializingChannel.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    delay(400L)
+                    val mgr = manager ?: (context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager)
+                        ?.also { manager = it }
+                    if (mgr != null) {
+                        val newCh = mgr.initialize(context, context.mainLooper, this@WiFiDirectManager.channelListener)
+                        channel = newCh
+                        if (newCh != null) {
+                            Log.d(TAG, "Wi-Fi Direct channel re-initialized")
+                            listener.onChannelReinitialized(mgr, newCh)
+                            restoreConnectionState()
+                        } else {
+                            Log.w(TAG, "Wi-Fi Direct channel re-initialization returned null")
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Wi-Fi Direct channel re-init error: ${e.message}")
+                } finally {
+                    reinitializingChannel.set(false)
+                }
+            }
+        }
+    }
+
     /**
      * Initialize the WiFi P2P manager and channel. Must be called before any
      * other operations, typically in Activity.onCreate().
@@ -99,7 +133,7 @@ class WiFiDirectManager(
                 Log.e(TAG, "Wi-Fi P2P is not supported on this device")
                 return
             }
-            channel = manager?.initialize(context, context.mainLooper, null)
+            channel = manager?.initialize(context, context.mainLooper, channelListener)
             Log.d(TAG, "WiFi Direct manager initialized")
             restoreConnectionState()
         } catch (e: Exception) {
@@ -140,9 +174,15 @@ class WiFiDirectManager(
     /**
      * Start discovering peers. The system will send
      * WIFI_P2P_PEERS_CHANGED_ACTION broadcasts as peers are found.
+     * Retries up to 3 times with 1 s / 2 s / 3 s delays if framework reports BUSY.
      */
     @SuppressLint("MissingPermission")
     fun startDiscovery() {
+        startDiscoveryInternal(busyRetryIndex = 0)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startDiscoveryInternal(busyRetryIndex: Int) {
         val mgr = manager ?: run {
             listener.onConnectionFailed("Wi-Fi Direct is not supported on this device")
             return
@@ -164,8 +204,17 @@ class WiFiDirectManager(
 
                 override fun onFailure(reasonCode: Int) {
                     val reason = reasonToString(reasonCode)
-                    Log.e(TAG, "Peer discovery failed: $reason")
-                    listener.onConnectionFailed("Discovery failed: $reason")
+                    if (reasonCode == WifiP2pManager.BUSY && busyRetryIndex < BUSY_RETRY_DELAYS_MS.size) {
+                        val waitMs = BUSY_RETRY_DELAYS_MS[busyRetryIndex]
+                        Log.w(TAG, "discoverPeers returned BUSY — retry ${busyRetryIndex + 1}/3 in ${waitMs}ms")
+                        scope.launch {
+                            delay(waitMs)
+                            startDiscoveryInternal(busyRetryIndex + 1)
+                        }
+                    } else {
+                        Log.e(TAG, "Peer discovery failed: $reason")
+                        listener.onConnectionFailed("Discovery failed: $reason")
+                    }
                 }
             })
         } catch (e: SecurityException) {
@@ -189,7 +238,7 @@ class WiFiDirectManager(
                 }
 
                 override fun onFailure(reasonCode: Int) {
-                    Log.e(TAG, "Stop discovery failed: ${reasonToString(reasonCode)}")
+                    Log.d(TAG, "Stop discovery ignored/failed: ${reasonToString(reasonCode)}")
                 }
             })
         } catch (e: Exception) {
@@ -199,6 +248,8 @@ class WiFiDirectManager(
 
     /**
      * Connect to the specified peer device.
+     * Stops active discovery first as recommended by Android, retries BUSY up to 3 times,
+     * and attempts cancelConnect + removeGroup once if a stale group/invite blocks connect.
      */
     @SuppressLint("MissingPermission")
     fun connectToDevice(device: WifiP2pDevice) {
@@ -215,27 +266,117 @@ class WiFiDirectManager(
             return
         }
 
+        // Stop discovery before connecting so the Wi-Fi radio doesn't contend with negotiation
+        try {
+            mgr.stopPeerDiscovery(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    Log.d(TAG, "Stopped peer discovery before connecting to ${device.deviceName}")
+                    connectAttemptInternal(device, busyRetryIndex = 0, didCleanupReset = false)
+                }
+
+                override fun onFailure(reasonCode: Int) {
+                    Log.d(TAG, "stopPeerDiscovery before connect returned ${reasonToString(reasonCode)} — proceeding")
+                    connectAttemptInternal(device, busyRetryIndex = 0, didCleanupReset = false)
+                }
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "stopPeerDiscovery before connect failed (${e.message}) — proceeding")
+            connectAttemptInternal(device, busyRetryIndex = 0, didCleanupReset = false)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectAttemptInternal(
+        device: WifiP2pDevice,
+        busyRetryIndex: Int,
+        didCleanupReset: Boolean
+    ) {
+        val mgr = manager ?: return
+        val ch = channel ?: return
+
         val config = WifiP2pConfig().apply {
             deviceAddress = device.deviceAddress
-            // Let the system decide the group owner
-            groupOwnerIntent = 0
+            // Leave groupOwnerIntent at the framework default (-1) so the peers negotiate GO automatically
         }
 
         try {
             mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    Log.d(TAG, "Connection initiated to ${device.deviceName}")
+                    Log.d(TAG, "Connection initiated to ${device.deviceName} (${device.deviceAddress})")
                 }
 
                 override fun onFailure(reasonCode: Int) {
                     val reason = reasonToString(reasonCode)
-                    Log.e(TAG, "Connection failed: $reason")
-                    listener.onConnectionFailed("Connection failed: $reason")
+                    if (reasonCode == WifiP2pManager.BUSY && busyRetryIndex < BUSY_RETRY_DELAYS_MS.size) {
+                        val waitMs = BUSY_RETRY_DELAYS_MS[busyRetryIndex]
+                        Log.w(TAG, "connect(${device.deviceName}) BUSY — retry ${busyRetryIndex + 1}/3 in ${waitMs}ms")
+                        scope.launch {
+                            delay(waitMs)
+                            connectAttemptInternal(device, busyRetryIndex + 1, didCleanupReset)
+                        }
+                    } else if (!didCleanupReset) {
+                        Log.w(TAG, "connect(${device.deviceName}) failed ($reason) — clearing stale state and retrying once")
+                        resetStaleP2pState(mgr, ch) {
+                            scope.launch {
+                                delay(800L)
+                                connectAttemptInternal(device, busyRetryIndex = 0, didCleanupReset = true)
+                            }
+                        }
+                    } else {
+                        Log.e(TAG, "Connection failed after reset: $reason")
+                        listener.onConnectionFailed("Connection failed: $reason")
+                    }
                 }
             })
         } catch (e: SecurityException) {
             Log.e(TAG, "connect permission error: ${e.message}")
             listener.onConnectionFailed("Connection permission denied")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun resetStaleP2pState(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        onDone: () -> Unit
+    ) {
+        try {
+            mgr.cancelConnect(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    Log.d(TAG, "cancelConnect succeeded; calling removeGroup")
+                    removeGroupQuietly(mgr, ch, onDone)
+                }
+
+                override fun onFailure(reasonCode: Int) {
+                    Log.d(TAG, "cancelConnect ignored (${reasonToString(reasonCode)}); calling removeGroup")
+                    removeGroupQuietly(mgr, ch, onDone)
+                }
+            })
+        } catch (_: Exception) {
+            removeGroupQuietly(mgr, ch, onDone)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun removeGroupQuietly(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        onDone: () -> Unit
+    ) {
+        try {
+            mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    Log.d(TAG, "removeGroup cleanup succeeded")
+                    onDone()
+                }
+
+                override fun onFailure(reasonCode: Int) {
+                    Log.d(TAG, "removeGroup cleanup ignored (${reasonToString(reasonCode)})")
+                    onDone()
+                }
+            })
+        } catch (_: Exception) {
+            onDone()
         }
     }
 
@@ -381,6 +522,7 @@ class WiFiDirectManager(
         WifiP2pManager.ERROR -> "Internal error"
         WifiP2pManager.P2P_UNSUPPORTED -> "P2P unsupported"
         WifiP2pManager.BUSY -> "Framework busy"
+        WifiP2pManager.NO_SERVICE_REQUESTS -> "No service requests"
         else -> "Unknown ($code)"
     }
 }

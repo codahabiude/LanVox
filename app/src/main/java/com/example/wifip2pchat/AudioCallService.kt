@@ -246,6 +246,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        NetworkBinder.init(applicationContext)
         isRunning = true
         isMuted = false
         terminating.set(false)
@@ -421,7 +422,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
             repeat(30) { attempt ->
                 if (!isRunning || terminating.get() || !isActive) return@launch
                 try {
-                    val conn = Socket()
+                    val conn = NetworkBinder.createSocket(hostAddress)
                     conn.tcpNoDelay = true
                     conn.connect(InetSocketAddress(hostAddress, Constants.AUDIO_PORT), 3_000)
                     Log.d(TAG, "Connected to GO WebRTC signaling at $hostAddress:${Constants.AUDIO_PORT}")

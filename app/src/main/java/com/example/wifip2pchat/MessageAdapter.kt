@@ -438,6 +438,35 @@ class MessageAdapter(
                         tvReadStatus.setTextColor(deliveredColor)
                         tvReadStatus.setTypeface(null, android.graphics.Typeface.NORMAL)
                     }
+                    MessageStatus.QUEUED -> {
+                        val queuedColor = ContextCompat.getColor(ctx, R.color.status_discovering)
+                        ivTick.setImageResource(R.drawable.ic_timer)
+                        ivTick.setColorFilter(queuedColor)
+                        ivTick.contentDescription = ctx.getString(R.string.status_msg_queued)
+                        tvReadStatus.text = ctx.getString(R.string.status_msg_queued)
+                        tvReadStatus.setTextColor(queuedColor)
+                        tvReadStatus.setTypeface(null, android.graphics.Typeface.NORMAL)
+                    }
+                    MessageStatus.SENDING -> {
+                        val sendingColor = ContextCompat.getColor(ctx, R.color.status_discovering)
+                        ivTick.setImageResource(R.drawable.ic_timer)
+                        ivTick.setColorFilter(sendingColor)
+                        ivTick.contentDescription = ctx.getString(R.string.status_msg_sending)
+                        tvReadStatus.text = ctx.getString(R.string.status_msg_sending)
+                        tvReadStatus.setTextColor(sendingColor)
+                        tvReadStatus.setTypeface(null, android.graphics.Typeface.NORMAL)
+                    }
+                    MessageStatus.FAILED -> {
+                        val failColor = ContextCompat.getColor(ctx, R.color.status_offline)
+                        val reasonLabel = message.failureReason?.takeIf { it.isNotBlank() }
+                        val display = if (reasonLabel != null) "Failed: $reasonLabel" else ctx.getString(R.string.status_msg_failed)
+                        ivTick.setImageResource(R.drawable.ic_close)
+                        ivTick.setColorFilter(failColor)
+                        ivTick.contentDescription = display
+                        tvReadStatus.text = display
+                        tvReadStatus.setTextColor(failColor)
+                        tvReadStatus.setTypeface(tvReadStatus.typeface, android.graphics.Typeface.BOLD)
+                    }
                     else -> {
                         val sentColor = ContextCompat.getColor(ctx, R.color.tick_sent)
                         ivTick.setImageResource(R.drawable.ic_check)

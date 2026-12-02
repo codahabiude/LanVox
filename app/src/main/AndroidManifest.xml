@@ -30,6 +30,8 @@
         tools:targetApi="u" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
         tools:targetApi="u" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
+        tools:targetApi="u" />
 
     <!-- Vibrate for incoming calls -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -140,7 +142,7 @@
         <service
             android:name=".CallListenerService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Auto-start the standby listener after boot / app update -->
         <receiver
