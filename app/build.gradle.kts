@@ -18,9 +18,11 @@ android {
     signingConfigs {
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            // CI supplies the permanent LanVox key through these variables (GitHub secrets).
+            // Without them (local builds) the standard debug credentials are used.
+            storePassword = System.getenv("LANVOX_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+            keyAlias = System.getenv("LANVOX_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
+            keyPassword = System.getenv("LANVOX_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
         }
     }
 

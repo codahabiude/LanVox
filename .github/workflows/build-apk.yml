@@ -27,17 +27,33 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create debug keystore
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.LANVOX_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/debug.keystore" \
-            -storepass android -keypass android -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
+            echo "Using the permanent LanVox signing key."
+          else
+            echo "::warning::LANVOX_KEYSTORE_BASE64 secret not set - using a temporary key. Updates will NOT install over older builds."
+            keytool -genkeypair -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - name: Run unit tests
+        env:
+          LANVOX_KEYSTORE_PASSWORD: ${{ secrets.LANVOX_KEYSTORE_PASSWORD }}
+          LANVOX_KEY_ALIAS: ${{ secrets.LANVOX_KEY_ALIAS }}
+          LANVOX_KEY_PASSWORD: ${{ secrets.LANVOX_KEY_PASSWORD }}
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build debug APK
+        env:
+          LANVOX_KEYSTORE_PASSWORD: ${{ secrets.LANVOX_KEYSTORE_PASSWORD }}
+          LANVOX_KEY_ALIAS: ${{ secrets.LANVOX_KEY_ALIAS }}
+          LANVOX_KEY_PASSWORD: ${{ secrets.LANVOX_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
