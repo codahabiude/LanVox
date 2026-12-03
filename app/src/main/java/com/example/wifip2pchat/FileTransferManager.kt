@@ -366,7 +366,11 @@ object FileTransferManager {
      * keeps a durable copy for the chat bubble and can stream it cleanly without holding
      * SAF permissions across reboots.
      */
-    suspend fun stageFromUri(context: Context, uri: Uri): Result<StagedFile> = withContext(Dispatchers.IO) {
+    suspend fun stageFromUri(
+        context: Context,
+        uri: Uri,
+        transferId: String = UUID.randomUUID().toString()
+    ): Result<StagedFile> = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
             var displayName = "attachment_${System.currentTimeMillis()}"
@@ -392,7 +396,6 @@ object FileTransferManager {
             val safeName = sanitizeFileName(displayName)
             val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() }
                 ?: guessMimeType(safeName)
-            val transferId = UUID.randomUUID().toString()
             val dir = attachmentsDir(context)
             val destFile = File(dir, "${transferId}_${safeName}.lvxenc")
             val fileKeyB64 = CryptoManager.generateRandomFileKeyB64()
@@ -437,14 +440,14 @@ object FileTransferManager {
         context: Context,
         sourceFile: File,
         displayName: String,
-        mimeType: String
+        mimeType: String,
+        transferId: String = UUID.randomUUID().toString()
     ): Result<StagedFile> = withContext(Dispatchers.IO) {
         runCatching {
             if (!sourceFile.exists() || sourceFile.length() <= 0L) {
                 error("Recorded file is empty")
             }
             val safeName = sanitizeFileName(displayName)
-            val transferId = UUID.randomUUID().toString()
             val dir = attachmentsDir(context)
             val destFile = File(dir, "${transferId}_${safeName}.lvxenc")
             val fileKeyB64 = CryptoManager.generateRandomFileKeyB64()

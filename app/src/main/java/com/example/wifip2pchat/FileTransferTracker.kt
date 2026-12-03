@@ -49,7 +49,8 @@ object FileTransferTracker {
         val overallPercent: Int,
         val peerStatuses: Map<String, PeerProgress>,
         val isFinished: Boolean,
-        val hasFailures: Boolean
+        val hasFailures: Boolean,
+        val isCompressing: Boolean = false
     ) {
         val completedPeerCount: Int
             get() = peerStatuses.values.count { it.state == PeerTransferStatus.COMPLETED }
@@ -63,6 +64,7 @@ object FileTransferTracker {
 
     private val lock = Any()
     private val mutableMap = LinkedHashMap<String, TransferSnapshot>()
+    private val compressionCancelCallbacks = LinkedHashMap<String, () -> Unit>()
     private val _snapshots = MutableStateFlow<Map<String, TransferSnapshot>>(emptyMap())
     val snapshots: StateFlow<Map<String, TransferSnapshot>> = _snapshots.asStateFlow()
 
@@ -71,12 +73,72 @@ object FileTransferTracker {
         return synchronized(lock) { mutableMap[transferId] }
     }
 
+    fun registerCompressing(
+        transferId: String,
+        totalBytes: Long,
+        stageLabel: String,
+        onCancel: () -> Unit
+    ) {
+        synchronized(lock) {
+            compressionCancelCallbacks[transferId] = onCancel
+            mutableMap[transferId] = TransferSnapshot(
+                transferId = transferId,
+                direction = TransferDirection.SENDING,
+                stageLabel = stageLabel,
+                bytesTransferred = 0L,
+                totalBytes = totalBytes.coerceAtLeast(0L),
+                overallPercent = 0,
+                peerStatuses = emptyMap(),
+                isFinished = false,
+                hasFailures = false,
+                isCompressing = true
+            )
+            publishLocked()
+        }
+    }
+
+    fun updateCompressionProgress(
+        transferId: String,
+        percent: Int,
+        stageLabel: String
+    ) {
+        synchronized(lock) {
+            val current = mutableMap[transferId] ?: return
+            if (!current.isCompressing) return
+            val clamped = percent.coerceIn(0, 100)
+            mutableMap[transferId] = current.copy(
+                stageLabel = stageLabel,
+                overallPercent = clamped
+            )
+            publishLocked()
+        }
+    }
+
+    fun cancelCompression(transferId: String): Boolean {
+        val cb = synchronized(lock) {
+            compressionCancelCallbacks.remove(transferId)
+        } ?: return false
+        runCatching { cb() }
+        removeTransfer(transferId)
+        return true
+    }
+
+    fun removeTransfer(transferId: String) {
+        synchronized(lock) {
+            compressionCancelCallbacks.remove(transferId)
+            if (mutableMap.remove(transferId) != null) {
+                publishLocked()
+            }
+        }
+    }
+
     fun registerOutgoing(
         transferId: String,
         totalBytes: Long,
         targets: List<PeerRegistry.Peer>
     ) {
         synchronized(lock) {
+            compressionCancelCallbacks.remove(transferId)
             val peerMap = LinkedHashMap<String, PeerProgress>()
             targets.forEach { peer ->
                 peerMap[peer.id] = PeerProgress(
@@ -101,7 +163,8 @@ object FileTransferTracker {
                 overallPercent = 0,
                 peerStatuses = peerMap,
                 isFinished = false,
-                hasFailures = false
+                hasFailures = false,
+                isCompressing = false
             )
             publishLocked()
         }

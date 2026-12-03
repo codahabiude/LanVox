@@ -74,4 +74,13 @@ dependencies {
 
     // WebRTC for peer-to-peer background audio streaming
     implementation("io.github.webrtc-sdk:android:137.7151.01")
+
+    // Media3 Transformer for hardware-accelerated H.264/AAC video compression
+    val media3Version = "1.4.1"
+    implementation("androidx.media3:media3-transformer:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
+    implementation("androidx.media3:media3-common:$media3Version")
+
+    // EXIF orientation handling and privacy metadata stripping for photos
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
 }

@@ -35,10 +35,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 
 /**
  * Full-screen Activity for a bidirectional video call with a floating glassmorphic
  * active call timer overlay synchronized with [CallSessionBus].
+ *
+ * Uses WebRTC H.264/VP8 + Opus A/V (via [AudioCallService]) when both peers support `rtc_v1`,
+ * and seamlessly falls back to [VideoCallService] JPEG-over-TCP (`LVV2`) for v5.x compatibility.
  */
 class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
 
@@ -49,15 +54,19 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         const val EXTRA_PEER_ID = "extra_peer_id"
         const val EXTRA_PEER_NAME = "extra_peer_name"
         const val EXTRA_IS_OUTGOING = "extra_is_outgoing"
+        const val EXTRA_USE_WEBRTC_VIDEO = "extra_use_webrtc_video"
         private const val TIMER_TICK_MS = 500L
     }
 
     // Views
     private lateinit var surfaceRemote: SurfaceView
     private lateinit var surfaceLocal: SurfaceView
+    private lateinit var rtcRemoteView: SurfaceViewRenderer
+    private lateinit var rtcLocalView: SurfaceViewRenderer
     private lateinit var cardLocalPreview: MaterialCardView
     private lateinit var videoTopOverlay: LinearLayout
     private lateinit var videoBottomControls: LinearLayout
+    private lateinit var tvCallEncryptedBadge: TextView
     private lateinit var viewTimerDot: View
     private lateinit var tvTimerState: TextView
     private lateinit var tvCallerName: TextView
@@ -70,6 +79,8 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
     private var peerId: String? = null
     private var peerName: String = "Connected Peer"
     private var isOutgoing = false
+    private var useWebRtcVideo = false
+    private var rtcRenderersInitialized = false
 
     private var isMuted = false
     private var isSpeakerOn = true
@@ -110,6 +121,22 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         peerName = intent.getStringExtra(EXTRA_PEER_NAME)?.takeIf { it.isNotBlank() } ?: "Connected Peer"
         isOutgoing = intent.getBooleanExtra(EXTRA_IS_OUTGOING, false)
 
+        val reattachingWebRtc = CallSessionBus.isCallActive() &&
+            AudioCallService.isWebRtcVideoActive() &&
+            CallSessionBus.activeCallType == Constants.CALL_TYPE_VIDEO &&
+            (peerId == null || CallSessionBus.activePeerId == peerId)
+
+        val reattachingLegacy = CallSessionBus.isCallActive() &&
+            VideoCallService.isRunning &&
+            CallSessionBus.activeCallType == Constants.CALL_TYPE_VIDEO &&
+            (peerId == null || CallSessionBus.activePeerId == peerId)
+
+        useWebRtcVideo = when {
+            reattachingWebRtc -> true
+            reattachingLegacy -> false
+            else -> intent.getBooleanExtra(EXTRA_USE_WEBRTC_VIDEO, false)
+        }
+
         initViews()
         applySafeAreaInsets()
 
@@ -119,18 +146,15 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
             }
         })
 
-        val reattachingToLiveCall = CallSessionBus.isCallActive() &&
-            VideoCallService.isRunning &&
-            CallSessionBus.activeCallType == Constants.CALL_TYPE_VIDEO &&
-            (peerId == null || CallSessionBus.activePeerId == peerId)
-
         CallSessionBus.addListener(this)
-        if (reattachingToLiveCall) {
+        if (reattachingWebRtc || reattachingLegacy) {
             isMuted = CallSessionBus.currentMuted
             updateMuteUi()
             onCallStateChanged(CallSessionBus.currentState)
-            VideoCallService.onRemoteVideoFrame = { frameBytes ->
-                remoteFrameChannel.trySend(frameBytes)
+            if (reattachingLegacy) {
+                VideoCallService.onRemoteVideoFrame = { frameBytes ->
+                    remoteFrameChannel.trySend(frameBytes)
+                }
             }
         } else {
             CallSessionBus.configureVoiceAudio(this, speakerOnByDefault = true)
@@ -143,17 +167,24 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
             startVideoCall()
         }
 
-        setupRemoteSurface()
-        setupLocalSurface()
-        startFrameDecoder()
+        if (useWebRtcVideo) {
+            setupWebRtcRenderers()
+        } else {
+            setupRemoteSurface()
+            setupLocalSurface()
+            startFrameDecoder()
+        }
     }
 
     private fun initViews() {
         surfaceRemote = findViewById(R.id.surfaceRemote)
         surfaceLocal = findViewById(R.id.surfaceLocal)
+        rtcRemoteView = findViewById(R.id.rtcRemoteView)
+        rtcLocalView = findViewById(R.id.rtcLocalView)
         cardLocalPreview = findViewById(R.id.cardLocalPreview)
         videoTopOverlay = findViewById(R.id.videoTopOverlay)
         videoBottomControls = findViewById(R.id.videoBottomControls)
+        tvCallEncryptedBadge = findViewById(R.id.tvCallEncryptedBadge)
         viewTimerDot = findViewById(R.id.viewTimerDot)
         tvTimerState = findViewById(R.id.tvTimerState)
         tvCallerName = findViewById(R.id.tvCallerName)
@@ -163,8 +194,21 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         btnSwitchCamera = findViewById(R.id.btnSwitchCamera)
         btnSpeaker = findViewById(R.id.btnSpeaker)
 
-        // Ensure local PiP SurfaceView always renders on top of surfaceRemote
-        surfaceLocal.setZOrderMediaOverlay(true)
+        if (useWebRtcVideo) {
+            surfaceRemote.visibility = View.GONE
+            surfaceLocal.visibility = View.GONE
+            rtcRemoteView.visibility = View.VISIBLE
+            rtcLocalView.visibility = View.VISIBLE
+            rtcLocalView.setZOrderMediaOverlay(true)
+            tvCallEncryptedBadge.text = getString(R.string.call_badge_webrtc_video)
+        } else {
+            surfaceRemote.visibility = View.VISIBLE
+            surfaceLocal.visibility = View.VISIBLE
+            rtcRemoteView.visibility = View.GONE
+            rtcLocalView.visibility = View.GONE
+            surfaceLocal.setZOrderMediaOverlay(true)
+            tvCallEncryptedBadge.text = getString(R.string.call_badge_legacy_video)
+        }
 
         tvCallerName.text = peerName
         tvCallDuration.text = getString(R.string.call_timer_default)
@@ -173,8 +217,40 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
 
         btnMute.setOnClickListener { toggleMute() }
         btnEndCall.setOnClickListener { endCall() }
-        btnSwitchCamera.setOnClickListener { VideoCallService.switchCamera() }
+        btnSwitchCamera.setOnClickListener {
+            if (useWebRtcVideo) {
+                AudioCallService.switchVideoCamera()
+            } else {
+                VideoCallService.switchCamera()
+            }
+        }
         btnSpeaker.setOnClickListener { toggleSpeaker() }
+    }
+
+    private fun setupWebRtcRenderers() {
+        if (rtcRenderersInitialized) return
+        val eglCtx = WebRtcAudioCallManager.getSharedEglBaseContext()
+        rtcRemoteView.init(eglCtx, null)
+        rtcRemoteView.setEnableHardwareScaler(true)
+        rtcRemoteView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+
+        rtcLocalView.init(eglCtx, null)
+        rtcLocalView.setEnableHardwareScaler(true)
+        rtcLocalView.setMirror(true)
+        rtcLocalView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        rtcLocalView.setZOrderMediaOverlay(true)
+
+        rtcRenderersInitialized = true
+        AudioCallService.attachVideoRenderers(rtcLocalView, rtcRemoteView)
+    }
+
+    private fun releaseWebRtcRenderers() {
+        AudioCallService.attachVideoRenderers(null, null)
+        if (rtcRenderersInitialized) {
+            rtcRenderersInitialized = false
+            runCatching { rtcRemoteView.release() }
+            runCatching { rtcLocalView.release() }
+        }
     }
 
     private fun applySafeAreaInsets() {
@@ -253,6 +329,19 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         val isGroupOwner = intent.getBooleanExtra(EXTRA_IS_GROUP_OWNER, false)
         val hostAddress = intent.getStringExtra(EXTRA_HOST_ADDRESS)
 
+        if (useWebRtcVideo) {
+            val avIntent = Intent(this, AudioCallService::class.java).apply {
+                putExtra(AudioCallService.EXTRA_IS_GROUP_OWNER, isGroupOwner)
+                putExtra(AudioCallService.EXTRA_HOST_ADDRESS, hostAddress)
+                putExtra(AudioCallService.EXTRA_NOTIFY_CALL_BUS, true)
+                putExtra(AudioCallService.EXTRA_USE_WEBRTC_VIDEO, true)
+                putExtra(AudioCallService.EXTRA_PEER_ID, peerId)
+                putExtra(AudioCallService.EXTRA_PEER_NAME, peerName)
+            }
+            ContextCompat.startForegroundService(this, avIntent)
+            return
+        }
+
         VideoCallService.onRemoteVideoFrame = { frameBytes ->
             remoteFrameChannel.trySend(frameBytes)
         }
@@ -267,8 +356,8 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         val audioIntent = Intent(this, AudioCallService::class.java).apply {
             putExtra(AudioCallService.EXTRA_IS_GROUP_OWNER, isGroupOwner)
             putExtra(AudioCallService.EXTRA_HOST_ADDRESS, hostAddress)
-            // VideoCallService drives primary CallSessionBus connection state
             putExtra(AudioCallService.EXTRA_NOTIFY_CALL_BUS, false)
+            putExtra(AudioCallService.EXTRA_USE_WEBRTC_VIDEO, false)
             putExtra(AudioCallService.EXTRA_PEER_ID, peerId)
             putExtra(AudioCallService.EXTRA_PEER_NAME, peerName)
         }
@@ -427,6 +516,7 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
     private fun cleanupAndFinish() {
         recordCallHistoryIfNeeded()
         stopDurationTimerLoop()
+        releaseWebRtcRenderers()
         VideoCallService.onRemoteVideoFrame = null
         VideoCallService.attachLocalPreviewSurface(null)
         VideoCallService.endCall()
@@ -490,6 +580,14 @@ class VideoCallActivity : AppCompatActivity(), CallSessionBus.Listener {
         renderJob?.cancel()
         remoteFrameChannel.close()
         CallSessionBus.removeListener(this)
+        if (useWebRtcVideo) {
+            AudioCallService.attachVideoRenderers(null, null)
+            if (rtcRenderersInitialized) {
+                rtcRenderersInitialized = false
+                runCatching { rtcRemoteView.release() }
+                runCatching { rtcLocalView.release() }
+            }
+        }
         if (!endedLocally && isFinishing) {
             recordCallHistoryIfNeeded()
             VideoCallService.onRemoteVideoFrame = null

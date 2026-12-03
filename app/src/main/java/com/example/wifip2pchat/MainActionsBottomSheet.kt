@@ -30,6 +30,7 @@ object MainActionsBottomSheet {
         onCreatePoll: (() -> Unit)? = null,
         onOpenMediaGallery: (() -> Unit)? = null,
         onOpenEncryption: (() -> Unit)? = null,
+        onMediaQualityChanged: ((MediaQuality) -> Unit)? = null,
         onDisconnect: (() -> Unit)? = null,
         onClearAllHistory: () -> Unit
     ) {
@@ -159,6 +160,18 @@ object MainActionsBottomSheet {
             }
         } else {
             rowEphemeral.visibility = View.GONE
+        }
+
+        val rowMediaQuality = view.findViewById<View>(R.id.rowActionMediaQuality)
+        val tvMediaQualitySub = view.findViewById<TextView>(R.id.tvActionMediaQualitySub)
+        val currentQuality = MediaQualityPrefs.getQuality(context)
+        val qualityLabel = context.getString(MediaQualityPrefs.labelRes(currentQuality))
+        tvMediaQualitySub.text = context.getString(R.string.action_media_quality_sub_fmt, qualityLabel)
+        rowMediaQuality.setOnClickListener {
+            dialog.dismiss()
+            MediaQualityPrefs.showQualityPickerDialog(context) { updated ->
+                onMediaQualityChanged?.invoke(updated)
+            }
         }
 
         val rowMeshDiag = view.findViewById<View>(R.id.rowActionMeshDiagnostics)

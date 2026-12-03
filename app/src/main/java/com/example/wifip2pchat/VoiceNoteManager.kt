@@ -2,6 +2,7 @@ package com.example.wifip2pchat
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.MediaCodecList
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -19,12 +20,101 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Push-to-Talk AAC voice note recorder + single-active-track [MediaPlayer] playback manager.
+ * Push-to-Talk speech-tuned voice note recorder (Opus/OGG on API 29+ with 16 kHz
+ * HE-AAC / AAC fallback) + single-active-track [MediaPlayer] playback manager.
  */
 object VoiceNoteManager {
 
     private const val TAG = "VoiceNoteManager"
     private const val MAX_DURATION_MS = 180_000
+    internal const val SPEECH_SAMPLE_RATE_HZ = 16_000
+    internal const val OPUS_VOICE_BITRATE_BPS = 24_000
+    internal const val HE_AAC_VOICE_BITRATE_BPS = 24_000
+    internal const val AAC_VOICE_BITRATE_BPS = 28_000
+
+    data class VoiceCodecSpec(
+        val outputFormat: Int,
+        val audioEncoder: Int,
+        val sampleRateHz: Int,
+        val bitrateBps: Int,
+        val channels: Int,
+        val fileExtension: String,
+        val mimeType: String,
+        val label: String
+    )
+
+    internal fun buildCandidateSpecs(
+        sdkInt: Int,
+        hasOpusEncoder: Boolean,
+        hasHeAacEncoder: Boolean
+    ): List<VoiceCodecSpec> {
+        val candidates = mutableListOf<VoiceCodecSpec>()
+        if (sdkInt >= Build.VERSION_CODES.Q && hasOpusEncoder) {
+            candidates += VoiceCodecSpec(
+                outputFormat = MediaRecorder.OutputFormat.OGG,
+                audioEncoder = MediaRecorder.AudioEncoder.OPUS,
+                sampleRateHz = SPEECH_SAMPLE_RATE_HZ,
+                bitrateBps = OPUS_VOICE_BITRATE_BPS,
+                channels = 1,
+                fileExtension = "ogg",
+                mimeType = "audio/ogg",
+                label = "Opus/OGG"
+            )
+        }
+        if (hasHeAacEncoder) {
+            candidates += VoiceCodecSpec(
+                outputFormat = MediaRecorder.OutputFormat.MPEG_4,
+                audioEncoder = MediaRecorder.AudioEncoder.HE_AAC,
+                sampleRateHz = SPEECH_SAMPLE_RATE_HZ,
+                bitrateBps = HE_AAC_VOICE_BITRATE_BPS,
+                channels = 1,
+                fileExtension = "m4a",
+                mimeType = "audio/mp4",
+                label = "HE-AAC/M4A"
+            )
+        }
+        candidates += VoiceCodecSpec(
+            outputFormat = MediaRecorder.OutputFormat.MPEG_4,
+            audioEncoder = MediaRecorder.AudioEncoder.AAC,
+            sampleRateHz = SPEECH_SAMPLE_RATE_HZ,
+            bitrateBps = AAC_VOICE_BITRATE_BPS,
+            channels = 1,
+            fileExtension = "m4a",
+            mimeType = "audio/mp4",
+            label = "AAC/M4A"
+        )
+        return candidates
+    }
+
+    internal fun selectVoiceCodecSpec(
+        sdkInt: Int,
+        hasOpusEncoder: Boolean,
+        hasHeAacEncoder: Boolean
+    ): VoiceCodecSpec = buildCandidateSpecs(sdkInt, hasOpusEncoder, hasHeAacEncoder).first()
+
+    internal fun mimeTypeForVoiceFile(file: File): String =
+        if (file.extension.equals("ogg", ignoreCase = true)) "audio/ogg" else "audio/mp4"
+
+    private fun probeEncoderCapabilities(): Pair<Boolean, Boolean> = runCatching {
+        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        var hasOpus = false
+        var hasHeAac = false
+        for (info in codecs) {
+            if (!info.isEncoder) continue
+            for (type in info.supportedTypes) {
+                if (type.equals("audio/opus", ignoreCase = true)) {
+                    hasOpus = true
+                }
+                if (type.equals("audio/mp4a-latm", ignoreCase = true)) {
+                    val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull()
+                    if (caps?.profileLevels?.any { it.profile == android.media.MediaCodecInfo.CodecProfileLevel.AACObjectHE } == true) {
+                        hasHeAac = true
+                    }
+                }
+            }
+        }
+        hasOpus to hasHeAac
+    }.getOrDefault(false to false)
 
     data class PlaybackState(
         val path: String? = null,
@@ -36,7 +126,7 @@ object VoiceNoteManager {
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private var mediaPlayer: MediaPlayer? = null
     private var activePath: String? = null
     private val durationCache = ConcurrentHashMap<String, Int>()
@@ -201,7 +291,8 @@ object VoiceNoteManager {
     }
 
     /**
-     * Lightweight lifecycle-aware voice note recorder producing `.m4a` AAC clips.
+     * Lightweight lifecycle-aware voice note recorder producing compact `.ogg` Opus
+     * (API 29+) or 16 kHz mono HE-AAC / AAC `.m4a` clips.
      */
     class Recorder(private val context: Context) {
         private var recorder: MediaRecorder? = null
@@ -215,40 +306,51 @@ object VoiceNoteManager {
         fun start(): File? {
             cancel()
             val dir = File(context.cacheDir, "voice_notes").apply { mkdirs() }
-            val file = File(dir, "voice_${System.currentTimeMillis()}.m4a")
-            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            return try {
-                mr.apply {
-                    setAudioSource(MediaRecorder.AudioSource.MIC)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioChannels(1)
-                    setAudioSamplingRate(22_050)
-                    setAudioEncodingBitRate(64_000)
-                    setMaxDuration(MAX_DURATION_MS)
-                    setOutputFile(file.absolutePath)
-                    prepare()
-                    start()
+            val (hasOpus, hasHeAac) = probeEncoderCapabilities()
+            val specs = buildCandidateSpecs(Build.VERSION.SDK_INT, hasOpus, hasHeAac)
+            val stamp = System.currentTimeMillis()
+
+            for (spec in specs) {
+                val file = File(dir, "voice_${stamp}.${spec.fileExtension}")
+                val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
                 }
-                recorder = mr
-                outputFile = file
-                startedElapsedMs = SystemClock.elapsedRealtime()
-                isRecording = true
-                file
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start voice note recorder: ${e.message}")
-                runCatching { mr.release() }
-                file.delete()
-                recorder = null
-                outputFile = null
-                isRecording = false
-                null
+                try {
+                    mr.apply {
+                        setAudioSource(MediaRecorder.AudioSource.MIC)
+                        setOutputFormat(spec.outputFormat)
+                        setAudioEncoder(spec.audioEncoder)
+                        setAudioChannels(spec.channels)
+                        setAudioSamplingRate(spec.sampleRateHz)
+                        setAudioEncodingBitRate(spec.bitrateBps)
+                        setMaxDuration(MAX_DURATION_MS)
+                        setOutputFile(file.absolutePath)
+                        prepare()
+                        start()
+                    }
+                    recorder = mr
+                    outputFile = file
+                    startedElapsedMs = SystemClock.elapsedRealtime()
+                    isRecording = true
+                    Log.i(
+                        TAG,
+                        "Recording voice note with ${spec.label} (${spec.sampleRateHz} Hz, mono, ${spec.bitrateBps / 1000} kbps)"
+                    )
+                    return file
+                } catch (e: Exception) {
+                    Log.w(TAG, "Voice recorder fallback from ${spec.label}: ${e.message}")
+                    runCatching { mr.release() }
+                    file.delete()
+                }
             }
+
+            recorder = null
+            outputFile = null
+            isRecording = false
+            return null
         }
 
         fun elapsedMs(): Long =

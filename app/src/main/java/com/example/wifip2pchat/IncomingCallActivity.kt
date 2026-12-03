@@ -210,7 +210,10 @@ class IncomingCallActivity : AppCompatActivity() {
     private fun proceedWithCall() {
         waitingForPermissions = false
 
-        sendControl(Constants.MSG_TYPE_CALL_ACCEPT + callType)
+        val peerSupportsRtc = PeerRegistry.peerForId(peerId)?.supportsWebRtcVideo == true
+        val useWebRtcVideo = (callType == Constants.CALL_TYPE_VIDEO) && peerSupportsRtc
+        val acceptSuffix = if (useWebRtcVideo) "|${DeviceIdentity.VIDEO_CAPS_WEBRTC}" else ""
+        sendControl(Constants.MSG_TYPE_CALL_ACCEPT + callType + acceptSuffix)
         CallListenerService.onIncomingCallHandled()
         CallRingtoneManager.stopRinging()
 
@@ -221,6 +224,7 @@ class IncomingCallActivity : AppCompatActivity() {
                 putExtra(VideoCallActivity.EXTRA_PEER_ID, peerId)
                 putExtra(VideoCallActivity.EXTRA_PEER_NAME, callerName)
                 putExtra(VideoCallActivity.EXTRA_IS_OUTGOING, false)
+                putExtra(VideoCallActivity.EXTRA_USE_WEBRTC_VIDEO, useWebRtcVideo)
             }
             else -> Intent(this, AudioCallActivity::class.java).apply {
                 putExtra(AudioCallActivity.EXTRA_IS_GROUP_OWNER, isGroupOwner)

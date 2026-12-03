@@ -933,7 +933,13 @@ class CallListenerService : Service() {
             payload.startsWith(Constants.MSG_TYPE_PROFILE) -> {
                 val prof = DeviceIdentity.parseProfilePayload(payload)
                 if (prof != null && senderId != "unknown") {
-                    PeerRegistry.updateProfile(senderId, prof.name, prof.status, prof.bio)
+                    PeerRegistry.updateProfile(
+                        senderId,
+                        prof.name,
+                        prof.status,
+                        prof.bio,
+                        supportsWebRtcVideo = prof.supportsWebRtcVideo
+                    )
                     val newName = prof.name
                     if (!newName.isNullOrBlank()) {
                         scope.launch {

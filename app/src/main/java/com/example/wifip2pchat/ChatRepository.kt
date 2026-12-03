@@ -390,12 +390,38 @@ class ChatRepository(
         dao.updateAttachmentByTransferId(transferId, attachmentPath, state.name)
     }
 
+    suspend fun updateAttachmentMetaAfterCompression(
+        transferId: String,
+        summaryText: String,
+        attachmentName: String,
+        attachmentMime: String,
+        attachmentSize: Long,
+        attachmentPath: String?,
+        state: AttachmentState
+    ) {
+        if (transferId.isBlank()) return
+        dao.updateAttachmentMetaByTransferId(
+            transferId = transferId,
+            text = CryptoManager.encryptLocalString(appContext, summaryText) ?: summaryText,
+            attachmentName = CryptoManager.encryptLocalString(appContext, attachmentName),
+            attachmentMime = CryptoManager.encryptLocalString(appContext, attachmentMime),
+            attachmentSize = attachmentSize,
+            attachmentPath = attachmentPath,
+            attachmentState = state.name
+        )
+    }
+
     suspend fun updateAttachmentStateOnly(
         transferId: String,
         state: AttachmentState
     ) {
         if (transferId.isBlank()) return
         dao.updateAttachmentStateOnlyByTransferId(transferId, state.name)
+    }
+
+    suspend fun deleteByTransferId(transferId: String) {
+        if (transferId.isBlank()) return
+        dao.deleteByTransferId(transferId)
     }
 
     suspend fun deleteMessage(message: ChatMessage) {

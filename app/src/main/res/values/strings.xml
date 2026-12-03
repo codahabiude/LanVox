@@ -232,4 +232,43 @@
     <string name="export_warning_title">Export Unencrypted Plaintext?</string>
     <string name="export_warning_message">Chats stored in LanVox are AES-256-GCM encrypted, but exporting to Downloads creates a readable plaintext .txt file outside the encrypted vault. Continue?</string>
     <string name="export_warning_confirm">Export Plaintext</string>
+
+    <!-- Media Quality, Compression & Adaptive Video -->
+    <string name="action_media_quality">Media Quality</string>
+    <string name="action_media_quality_sub_fmt">%1$s · Controls photo, video &amp; audio compression</string>
+    <string name="media_quality_dialog_title">Media Quality</string>
+    <string name="media_quality_data_saver">Data saver</string>
+    <string name="media_quality_data_saver_sub">Smallest files · 1080px photos, 480p video, 48k audio</string>
+    <string name="media_quality_balanced">Balanced</string>
+    <string name="media_quality_balanced_sub">Recommended · 1600px photos, 720p video, 64k audio</string>
+    <string name="media_quality_original">Original</string>
+    <string name="media_quality_original_sub">Highest detail · send original files by default</string>
+    <string name="media_quality_updated_fmt">Media quality set to %1$s</string>
+
+    <string name="attach_confirm_title_photo">Send Photo</string>
+    <string name="attach_confirm_title_video">Send Video</string>
+    <string name="attach_confirm_title_audio">Send Audio</string>
+    <string name="attach_label_original_size">Original size</string>
+    <string name="attach_label_compressed_size">Estimated compressed</string>
+    <string name="attach_label_quality">Media quality</string>
+    <string name="attach_switch_send_original">Send original</string>
+    <string name="attach_send_original_sub_photo">Keep full resolution &amp; original EXIF metadata</string>
+    <string name="attach_send_original_sub_video">Skip H.264/AAC compression (slower on weak Wi-Fi)</string>
+    <string name="attach_send_original_sub_audio">Keep original audio without 64 kbps AAC encoding</string>
+    <string name="attach_compressed_note_photo">Compressed strips GPS EXIF &amp; scales for fast P2P delivery</string>
+    <string name="attach_compressed_note_video">Compressed transcodes to H.264/AAC MP4 &amp; keeps audio</string>
+    <string name="attach_compressed_note_audio">Compressed re-encodes audio to compact AAC</string>
+    <string name="attach_btn_cancel">Cancel</string>
+
+    <string name="compressing_fmt">Compressing… %1$d%%</string>
+    <string name="compressing_starting">Preparing compression…</string>
+    <string name="compressing_cancelled">Compression cancelled</string>
+    <string name="compress_btn_cancel">Cancel</string>
+    <string name="cd_cancel_transfer">Cancel compression or upload</string>
+    <string name="error_file_too_large_after_compress">File exceeds 250 MB limit even after compression</string>
+    <string name="error_compression_skipped">Using original file</string>
+
+    <string name="call_badge_webrtc_video">E2EE · WebRTC Video</string>
+    <string name="call_badge_legacy_video">E2EE · Compat Video</string>
+    <string name="call_badge_audio_opus">E2EE · WebRTC Opus</string>
 </resources>

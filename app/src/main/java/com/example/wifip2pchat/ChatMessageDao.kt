@@ -200,8 +200,26 @@ interface ChatMessageDao {
     @Query("UPDATE messages SET attachment_path = :attachmentPath, attachment_state = :attachmentState WHERE transfer_id = :transferId")
     suspend fun updateAttachmentByTransferId(transferId: String, attachmentPath: String?, attachmentState: String): Int
 
+    @Query(
+        "UPDATE messages SET text = :text, attachment_name = :attachmentName, attachment_mime = :attachmentMime, " +
+            "attachment_size = :attachmentSize, attachment_path = :attachmentPath, attachment_state = :attachmentState " +
+            "WHERE transfer_id = :transferId"
+    )
+    suspend fun updateAttachmentMetaByTransferId(
+        transferId: String,
+        text: String,
+        attachmentName: String?,
+        attachmentMime: String?,
+        attachmentSize: Long,
+        attachmentPath: String?,
+        attachmentState: String
+    ): Int
+
     @Query("UPDATE messages SET attachment_state = :attachmentState WHERE transfer_id = :transferId")
     suspend fun updateAttachmentStateOnlyByTransferId(transferId: String, attachmentState: String): Int
+
+    @Query("DELETE FROM messages WHERE transfer_id = :transferId")
+    suspend fun deleteByTransferId(transferId: String): Int
 
     @Query("SELECT * FROM messages")
     suspend fun getAllMessages(): List<ChatMessageEntity>

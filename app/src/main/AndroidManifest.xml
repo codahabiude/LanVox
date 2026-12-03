@@ -126,11 +126,11 @@
             android:name=".ChatServerService"
             android:exported="false" />
 
-        <!-- Audio streaming foreground service -->
+        <!-- Audio / WebRTC A/V streaming foreground service -->
         <service
             android:name=".AudioCallService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="camera|microphone" />
 
         <!-- Video streaming foreground service -->
         <service

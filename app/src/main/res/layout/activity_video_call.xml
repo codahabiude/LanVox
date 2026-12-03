@@ -11,6 +11,12 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <org.webrtc.SurfaceViewRenderer
+        android:id="@+id/rtcRemoteView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/cardLocalPreview"
         android:layout_width="118dp"
@@ -23,10 +29,21 @@
         app:strokeColor="@color/glass_border_active"
         app:strokeWidth="1.5dp">
 
-        <SurfaceView
-            android:id="@+id/surfaceLocal"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent">
+
+            <SurfaceView
+                android:id="@+id/surfaceLocal"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <org.webrtc.SurfaceViewRenderer
+                android:id="@+id/rtcLocalView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+        </FrameLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <!-- Floating Top HUD & Active Call Timer Overlay -->

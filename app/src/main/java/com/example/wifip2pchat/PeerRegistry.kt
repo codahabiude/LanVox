@@ -24,7 +24,8 @@ object PeerRegistry {
         val transport: String = "p2p",
         val presenceStatus: String = DeviceIdentity.STATUS_AVAILABLE,
         val bio: String? = null,
-        val publicKeyB64: String? = null
+        val publicKeyB64: String? = null,
+        val supportsWebRtcVideo: Boolean = false
     )
 
     private val peers = LinkedHashMap<String, Peer>()
@@ -54,7 +55,7 @@ object PeerRegistry {
     fun snapshotIncludingSelf(): List<Peer> = synchronized(peers) {
         val out = peers.values.toMutableList()
         if (out.none { it.id == selfId }) {
-            out.add(0, Peer(selfId, selfName, isSelfGroupOwner, selfIpAddress))
+            out.add(0, Peer(selfId, selfName, isSelfGroupOwner, selfIpAddress, supportsWebRtcVideo = true))
         }
         out
     }
@@ -98,12 +99,14 @@ object PeerRegistry {
                     val mergedStatus = existing?.presenceStatus ?: p.presenceStatus
                     val mergedBio = existing?.bio ?: p.bio
                     val mergedPub = p.publicKeyB64?.takeIf { it.isNotBlank() } ?: existing?.publicKeyB64
+                    val mergedRtc = existing?.supportsWebRtcVideo ?: p.supportsWebRtcVideo
                     peers[p.id] = p.copy(
                         ipAddress = mergedIp,
                         transport = mergedTransport,
                         presenceStatus = mergedStatus,
                         bio = mergedBio,
-                        publicKeyB64 = mergedPub
+                        publicKeyB64 = mergedPub,
+                        supportsWebRtcVideo = mergedRtc
                     )
                 }
             }
@@ -124,7 +127,8 @@ object PeerRegistry {
                         p.copy(
                             presenceStatus = existing.presenceStatus,
                             bio = existing.bio,
-                            publicKeyB64 = p.publicKeyB64?.takeIf { it.isNotBlank() } ?: existing.publicKeyB64
+                            publicKeyB64 = p.publicKeyB64?.takeIf { it.isNotBlank() } ?: existing.publicKeyB64,
+                            supportsWebRtcVideo = existing.supportsWebRtcVideo || p.supportsWebRtcVideo
                         )
                     } else {
                         p
@@ -147,7 +151,8 @@ object PeerRegistry {
                 isGroupOwner = peer.isGroupOwner || (existing?.isGroupOwner == true),
                 presenceStatus = existing?.presenceStatus ?: peer.presenceStatus,
                 bio = existing?.bio ?: peer.bio,
-                publicKeyB64 = peer.publicKeyB64?.takeIf { it.isNotBlank() } ?: existing?.publicKeyB64
+                publicKeyB64 = peer.publicKeyB64?.takeIf { it.isNotBlank() } ?: existing?.publicKeyB64,
+                supportsWebRtcVideo = peer.supportsWebRtcVideo || (existing?.supportsWebRtcVideo == true)
             )
             peers[peer.id] = merged
         }
@@ -155,7 +160,13 @@ object PeerRegistry {
         notifyChanged()
     }
 
-    fun updateProfile(peerId: String, name: String?, presenceStatus: String, bio: String?) {
+    fun updateProfile(
+        peerId: String,
+        name: String?,
+        presenceStatus: String,
+        bio: String?,
+        supportsWebRtcVideo: Boolean = false
+    ) {
         if (peerId.isBlank() || peerId == selfId) return
         synchronized(peers) {
             val existing = peers[peerId]
@@ -163,7 +174,8 @@ object PeerRegistry {
                 peers[peerId] = existing.copy(
                     name = name?.takeIf { it.isNotBlank() } ?: existing.name,
                     presenceStatus = presenceStatus,
-                    bio = bio
+                    bio = bio,
+                    supportsWebRtcVideo = supportsWebRtcVideo || existing.supportsWebRtcVideo
                 )
             } else {
                 peers[peerId] = Peer(
@@ -171,7 +183,8 @@ object PeerRegistry {
                     name = name?.takeIf { it.isNotBlank() } ?: peerId,
                     isGroupOwner = false,
                     presenceStatus = presenceStatus,
-                    bio = bio
+                    bio = bio,
+                    supportsWebRtcVideo = supportsWebRtcVideo
                 )
             }
         }

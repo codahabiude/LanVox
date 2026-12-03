@@ -241,6 +241,7 @@ class MessageAdapter(
             itemView.findViewById(R.id.linearFileProgress)
         private val tvTransferStage: TextView = itemView.findViewById(R.id.tvTransferStage)
         private val tvTransferPeerCount: TextView = itemView.findViewById(R.id.tvTransferPeerCount)
+        private val btnCancelTransfer: TextView = itemView.findViewById(R.id.btnCancelTransfer)
         private val llPeerTransferChips: LinearLayout = itemView.findViewById(R.id.llPeerTransferChips)
         private val layoutVoiceNote: LinearLayout = itemView.findViewById(R.id.layoutVoiceNote)
         private val btnVoicePlayPause: ImageView = itemView.findViewById(R.id.btnVoicePlayPause)
@@ -820,6 +821,7 @@ class MessageAdapter(
                 }
 
                 val headerAction = when {
+                    snapshot.isCompressing -> ctx.getString(R.string.compressing_fmt, snapshot.overallPercent)
                     snapshot.hasFailures && snapshot.completedPeerCount == 0 -> "Transfer failed"
                     snapshot.isFinished && message.attachmentPath != null -> "Tap to open"
                     snapshot.direction == FileTransferTracker.TransferDirection.SENDING -> snapshot.stageLabel
@@ -829,6 +831,7 @@ class MessageAdapter(
 
                 tvFileProgressBadge.visibility = View.VISIBLE
                 tvFileProgressBadge.text = when {
+                    snapshot.isCompressing -> "${snapshot.overallPercent}%"
                     snapshot.isFinished && !snapshot.hasFailures && snapshot.totalPeerCount > 1 ->
                         "${snapshot.completedPeerCount}/${snapshot.totalPeerCount} ✓"
                     snapshot.isFinished && !snapshot.hasFailures -> "✓ 100%"
@@ -846,17 +849,29 @@ class MessageAdapter(
                 val totalLabel = FileTransferTracker.formatBytesShort(
                     snapshot.totalBytes.coerceAtLeast(message.attachmentSize)
                 )
-                tvTransferStage.text = if (snapshot.isFinished && !snapshot.hasFailures) {
-                    "$totalLabel · ${snapshot.stageLabel}"
-                } else {
-                    "$transferredLabel / $totalLabel · ${snapshot.stageLabel}"
+                tvTransferStage.text = when {
+                    snapshot.isCompressing -> ctx.getString(R.string.compressing_fmt, snapshot.overallPercent)
+                    snapshot.isFinished && !snapshot.hasFailures -> "$totalLabel · ${snapshot.stageLabel}"
+                    else -> "$transferredLabel / $totalLabel · ${snapshot.stageLabel}"
                 }
                 tvTransferStage.setTextColor(
                     if (snapshot.hasFailures && snapshot.completedPeerCount == 0) red
                     else ContextCompat.getColor(ctx, R.color.text_secondary)
                 )
 
-                if (snapshot.direction == FileTransferTracker.TransferDirection.SENDING && snapshot.totalPeerCount > 0) {
+                if (snapshot.isCompressing) {
+                    btnCancelTransfer.visibility = View.VISIBLE
+                    btnCancelTransfer.setOnClickListener {
+                        message.transferId?.let { tid ->
+                            FileTransferTracker.cancelCompression(tid)
+                        }
+                    }
+                } else {
+                    btnCancelTransfer.visibility = View.GONE
+                    btnCancelTransfer.setOnClickListener(null)
+                }
+
+                if (!snapshot.isCompressing && snapshot.direction == FileTransferTracker.TransferDirection.SENDING && snapshot.totalPeerCount > 0) {
                     tvTransferPeerCount.visibility = View.VISIBLE
                     tvTransferPeerCount.text = "${snapshot.completedPeerCount}/${snapshot.totalPeerCount} peers"
                     tvTransferPeerCount.setTextColor(accentColor)
@@ -864,7 +879,7 @@ class MessageAdapter(
                     tvTransferPeerCount.visibility = View.GONE
                 }
 
-                val showChips = snapshot.peerStatuses.isNotEmpty() && (
+                val showChips = !snapshot.isCompressing && snapshot.peerStatuses.isNotEmpty() && (
                     snapshot.direction == FileTransferTracker.TransferDirection.SENDING ||
                         !snapshot.isFinished ||
                         snapshot.hasFailures
@@ -877,6 +892,8 @@ class MessageAdapter(
                     llPeerTransferChips.visibility = View.GONE
                 }
             } else {
+                btnCancelTransfer.visibility = View.GONE
+                btnCancelTransfer.setOnClickListener(null)
                 val stateLabel = when (message.attachmentState) {
                     AttachmentState.TRANSFERRING -> if (message.isSentByMe) "Sending…" else "Receiving…"
                     AttachmentState.FAILED -> "Transfer failed"

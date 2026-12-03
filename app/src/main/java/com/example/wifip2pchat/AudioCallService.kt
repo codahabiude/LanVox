@@ -64,6 +64,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
         const val EXTRA_NOTIFY_CALL_BUS = "extra_notify_call_bus"
         const val EXTRA_PEER_ID = "extra_peer_id"
         const val EXTRA_PEER_NAME = "extra_peer_name"
+        const val EXTRA_USE_WEBRTC_VIDEO = "extra_use_webrtc_video"
 
         private const val ACTION_TOGGLE_MUTE = "com.example.lanvox.ACTION_CALL_TOGGLE_MUTE"
         private const val ACTION_END_CALL = "com.example.lanvox.ACTION_CALL_END"
@@ -78,6 +79,27 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
             private set
 
         private var instance: AudioCallService? = null
+
+        @Volatile
+        private var pendingLocalSink: org.webrtc.VideoSink? = null
+
+        @Volatile
+        private var pendingRemoteSink: org.webrtc.VideoSink? = null
+
+        fun isWebRtcVideoActive(): Boolean = instance?.useWebRtcVideo == true
+
+        fun attachVideoRenderers(
+            localSink: org.webrtc.VideoSink?,
+            remoteSink: org.webrtc.VideoSink?
+        ) {
+            pendingLocalSink = localSink
+            pendingRemoteSink = remoteSink
+            instance?.webRtcManager?.attachVideoSinks(localSink, remoteSink)
+        }
+
+        fun switchVideoCamera() {
+            instance?.webRtcManager?.switchCamera()
+        }
 
         fun setMuted(muted: Boolean) {
             isMuted = muted
@@ -95,7 +117,8 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
                 hostAddress = null,
                 notifyBus = notifyBus,
                 peerId = null,
-                peerName = null
+                peerName = null,
+                webrtcVideo = false
             )
         }
 
@@ -105,7 +128,8 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
                 hostAddress = hostAddress,
                 notifyBus = notifyBus,
                 peerId = null,
-                peerName = null
+                peerName = null,
+                webrtcVideo = false
             )
         }
 
@@ -235,6 +259,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
     private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile private var notifyCallBus = true
+    @Volatile private var useWebRtcVideo = false
     @Volatile private var isGroupOwnerRole = false
     @Volatile private var peerId: String? = null
     @Volatile private var peerName: String = "Peer"
@@ -294,7 +319,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
                 return START_NOT_STICKY
             }
             ACTION_END_CALL -> {
-                val hangupType = if (notifyCallBus) Constants.CALL_TYPE_AUDIO else Constants.CALL_TYPE_VIDEO
+                val hangupType = if (useWebRtcVideo || !notifyCallBus) Constants.CALL_TYPE_VIDEO else Constants.CALL_TYPE_AUDIO
                 val hangupPayload = Constants.MSG_TYPE_CALL_END + hangupType
                 if (!MainActivity.sendControlToPeerStatic(peerId, hangupPayload)) {
                     CallListenerService.sendControl(hangupPayload, peerId)
@@ -310,7 +335,8 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
             val notify = intent.getBooleanExtra(EXTRA_NOTIFY_CALL_BUS, true)
             val targetPeerId = intent.getStringExtra(EXTRA_PEER_ID)
             val targetPeerName = intent.getStringExtra(EXTRA_PEER_NAME)
-            startSessionInternal(isGo, host, notify, targetPeerId, targetPeerName)
+            val webrtcVideo = intent.getBooleanExtra(EXTRA_USE_WEBRTC_VIDEO, false)
+            startSessionInternal(isGo, host, notify, targetPeerId, targetPeerName, webrtcVideo)
         }
         return START_NOT_STICKY
     }
@@ -318,6 +344,9 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
     override fun onDestroy() {
         isRunning = false
         isMuted = false
+        useWebRtcVideo = false
+        pendingLocalSink = null
+        pendingRemoteSink = null
         instance = null
         connectJob?.cancel()
         readJob?.cancel()
@@ -337,36 +366,58 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
         hostAddress: String?,
         notifyBus: Boolean,
         peerId: String?,
-        peerName: String?
+        peerName: String?,
+        webrtcVideo: Boolean = false
     ) {
         if (!isRunning) return
         if (!sessionStarted.compareAndSet(false, true)) return
 
         notifyCallBus = notifyBus
+        useWebRtcVideo = webrtcVideo
         isGroupOwnerRole = isGroupOwner
         this.peerId = peerId
         this.peerName = peerName?.takeIf { it.isNotBlank() } ?: "Peer"
 
         if (peerId.isNullOrBlank() || peerId == PeerRegistry.selfId) {
-            Log.e(TAG, "Refusing audio call: missing intended peer ID")
+            Log.e(TAG, "Refusing call: missing intended peer ID")
             if (notifyCallBus) CallSessionBus.notifyEnded("Cannot verify peer identity")
             stopSelf()
             return
         }
         if (CryptoManager.isPeerKeyBlocked(applicationContext, peerId)) {
-            Log.e(TAG, "Refusing audio call: peer key changed and is blocked ($peerId)")
+            Log.e(TAG, "Refusing call: peer key changed and is blocked ($peerId)")
             if (notifyCallBus) CallSessionBus.notifyEnded("Peer identity key changed — verify before calling")
             stopSelf()
             return
         }
         if (!CryptoManager.hasPeerKey(applicationContext, peerId)) {
-            Log.e(TAG, "Refusing audio call: peer $peerId has no saved identity key")
+            Log.e(TAG, "Refusing call: peer $peerId has no saved identity key")
             if (notifyCallBus) CallSessionBus.notifyEnded("Peer has no saved encryption key")
             stopSelf()
             return
         }
 
-        webRtcManager = WebRtcAudioCallManager(this, this)
+        if (webrtcVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasCamera) {
+                runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(getString(R.string.call_notif_connecting)),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                    )
+                }.onFailure {
+                    Log.w(TAG, "Could not promote foreground type to camera+microphone: ${it.message}")
+                }
+            }
+        }
+
+        webRtcManager = WebRtcAudioCallManager(this, this, enableVideo = webrtcVideo).also { mgr ->
+            if (webrtcVideo) {
+                mgr.attachVideoSinks(pendingLocalSink, pendingRemoteSink)
+            }
+        }
         refreshNotification()
 
         if (isGroupOwner) {
@@ -374,7 +425,7 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
         } else if (!hostAddress.isNullOrBlank()) {
             connectSignalingClient(hostAddress)
         } else {
-            Log.e(TAG, "Missing hostAddress for client WebRTC audio call")
+            Log.e(TAG, "Missing hostAddress for client WebRTC call")
             if (notifyCallBus) CallSessionBus.notifyEnded("Missing peer address")
             stopSelf()
         }
@@ -767,7 +818,11 @@ class AudioCallService : Service(), WebRtcAudioCallManager.Listener {
     }
 
     private fun buildNotification(statusText: String): Notification {
-        val targetClass = if (notifyCallBus) AudioCallActivity::class.java else VideoCallActivity::class.java
+        val targetClass = if (useWebRtcVideo || !notifyCallBus) {
+            VideoCallActivity::class.java
+        } else {
+            AudioCallActivity::class.java
+        }
         val openCallIntent = Intent(this, targetClass).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(AudioCallActivity.EXTRA_PEER_ID, peerId)

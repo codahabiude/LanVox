@@ -317,6 +317,26 @@
                             android:textSize="10sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/btnCancelTransfer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/pill_green_small"
+                            android:clickable="true"
+                            android:contentDescription="@string/cd_cancel_transfer"
+                            android:focusable="true"
+                            android:fontFamily="@font/space_grotesk"
+                            android:gravity="center"
+                            android:minWidth="56dp"
+                            android:minHeight="48dp"
+                            android:paddingHorizontal="10dp"
+                            android:text="@string/compress_btn_cancel"
+                            android:textColor="@color/call_decline"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
                     </LinearLayout>
 
                     <LinearLayout

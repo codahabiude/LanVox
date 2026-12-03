@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ubora wa Midia, Ubanaji na Simu za Video (Swahili) -->
+    <string name="action_media_quality">Ubora wa Midia</string>
+    <string name="action_media_quality_sub_fmt">%1$s · Hudhibiti ubanaji wa picha, video na sauti</string>
+    <string name="media_quality_dialog_title">Ubora wa Midia</string>
+    <string name="media_quality_data_saver">Okoa Data</string>
+    <string name="media_quality_data_saver_sub">Faili ndogo zaidi · picha 1080px, video 480p, sauti 48k</string>
+    <string name="media_quality_balanced">Wastani</string>
+    <string name="media_quality_balanced_sub">Inapendekezwa · picha 1600px, video 720p, sauti 64k</string>
+    <string name="media_quality_original">Asili</string>
+    <string name="media_quality_original_sub">Ubora kamili · tuma faili asili kwa chaguo-msingi</string>
+    <string name="media_quality_updated_fmt">Ubora wa midia umewekwa kuwa %1$s</string>
+
+    <string name="attach_confirm_title_photo">Tuma Picha</string>
+    <string name="attach_confirm_title_video">Tuma Video</string>
+    <string name="attach_confirm_title_audio">Tuma Sauti</string>
+    <string name="attach_label_original_size">Ukubwa wa asili</string>
+    <string name="attach_label_compressed_size">Ukadirio uliobanwa</string>
+    <string name="attach_label_quality">Ubora wa midia</string>
+    <string name="attach_switch_send_original">Tuma faili asili</string>
+    <string name="attach_send_original_sub_photo">Hifadhi ukubwa kamili na taarifa asili za EXIF</string>
+    <string name="attach_send_original_sub_video">Ruka ubanaji wa H.264/AAC (huchukua muda zaidi kwenye Wi-Fi dhaifu)</string>
+    <string name="attach_send_original_sub_audio">Hifadhi faili asili bila kubadilisha kuwa AAC 64 kbps</string>
+    <string name="attach_compressed_note_photo">Kubanwa huondoa mahali (GPS) na kupunguza ukubwa kwa utumaji wa haraka</string>
+    <string name="attach_compressed_note_video">Kubanwa hubadilisha kuwa MP4 ya H.264/AAC huku ikihifadhi sauti</string>
+    <string name="attach_compressed_note_audio">Kubanwa hubadilisha sauti kuwa AAC ndogo</string>
+    <string name="attach_btn_cancel">Ghairi</string>
+    <string name="btn_send">Tuma</string>
+
+    <string name="compressing_fmt">Inabana… %1$d%%</string>
+    <string name="compressing_starting">Inaandaa kubana…</string>
+    <string name="compressing_cancelled">Ubanaji umeghairiwa</string>
+    <string name="compress_btn_cancel">Ghairi</string>
+    <string name="cd_cancel_transfer">Ghairi kubana au kutuma faili</string>
+    <string name="error_file_too_large_after_compress">Faili bado linazidi kikomo cha MB 250 baada ya kubanwa</string>
+    <string name="error_compression_skipped">Inatumia faili asili</string>
+
+    <string name="call_badge_webrtc_video">Usimbaji · Video ya WebRTC</string>
+    <string name="call_badge_legacy_video">Usimbaji · Video ya Zamani</string>
+    <string name="call_badge_audio_opus">Usimbaji · Sauti ya WebRTC Opus</string>
+</resources>

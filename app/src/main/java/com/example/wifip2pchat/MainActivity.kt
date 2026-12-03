@@ -43,8 +43,11 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -56,6 +59,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Main Activity for LANVOX — the connection hub.
@@ -324,6 +330,21 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             return true
         }
 
+        /** Send an already inspected/confirmed attachment (with compression option) from any chat thread screen. */
+        fun sendPreparedFileToStatic(
+            recipientId: String,
+            threadPeerId: String,
+            threadPeerName: String,
+            picked: MediaCompressor.PickedMediaInfo,
+            sendOriginal: Boolean
+        ): Boolean {
+            val inst = staticInstance ?: return false
+            if (threadPeerId != Constants.GROUP_PEER_ID && CryptoManager.isPeerKeyBlocked(inst, threadPeerId)) return false
+            if (!inst.isNetworkConnected()) return false
+            inst.sendPreparedFile(picked, sendOriginal, recipientId, threadPeerId, threadPeerName)
+            return true
+        }
+
         /** Send a recorded voice note `.m4a` file from any chat thread screen. */
         fun sendVoiceNoteToStatic(
             recipientId: String,
@@ -488,7 +509,13 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         } else {
             threadPeerId
         }
-        sendFileFromUri(uri, recipient, threadPeerId, threadPeerName)
+        AttachmentConfirmHelper.confirmOrProceed(
+            activity = this,
+            uri = uri,
+            onError = { msg -> showSnackbar(msg) }
+        ) { info, sendOriginal ->
+            sendPreparedFile(info, sendOriginal, recipient, threadPeerId, threadPeerName)
+        }
     }
 
     // --- WiFi Direct & Local Mesh ---
@@ -1294,6 +1321,10 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             onCreatePoll = { openPollCreator() },
             onOpenMediaGallery = { openMediaGallerySheet() },
             onOpenEncryption = { openEncryptionSheet() },
+            onMediaQualityChanged = { updated ->
+                val label = getString(MediaQualityPrefs.labelRes(updated))
+                showSnackbar(getString(R.string.media_quality_updated_fmt, label))
+            },
             onDisconnect = { disconnect() },
             onClearAllHistory = { confirmClearHistory() }
         )
@@ -1847,7 +1878,13 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             payload.startsWith(Constants.MSG_TYPE_PROFILE) -> {
                 val prof = DeviceIdentity.parseProfilePayload(payload)
                 if (prof != null) {
-                    PeerRegistry.updateProfile(env.senderId, prof.name, prof.status, prof.bio)
+                    PeerRegistry.updateProfile(
+                        env.senderId,
+                        prof.name,
+                        prof.status,
+                        prof.bio,
+                        supportsWebRtcVideo = prof.supportsWebRtcVideo
+                    )
                     val updatedName = prof.name
                     if (!updatedName.isNullOrBlank()) {
                         if (currentPeerId == env.senderId) {
@@ -2235,51 +2272,228 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
             return
         }
         lifecycleScope.launch {
-            val stagedResult = FileTransferManager.stageFromUri(applicationContext, uri)
-            val staged = stagedResult.getOrElse { err ->
-                showSnackbar(err.message ?: "Could not attach selected file")
-                return@launch
-            }
-            val offer = staged.offer
-            val targets = if (recipientId == Constants.RECIPIENT_BROADCAST) {
-                PeerRegistry.snapshot()
-            } else {
-                val targetPeer = PeerRegistry.snapshot().firstOrNull { it.id == recipientId }
-                    ?: PeerRegistry.Peer(recipientId, threadPeerName, isGroupOwner = false)
-                listOf(targetPeer)
-            }
+            stageAndSendUri(uri, recipientId, threadPeerId, threadPeerName)
+        }
+    }
 
-            FileTransferTracker.registerOutgoing(offer.transferId, offer.fileSize, targets)
+    private fun sendPreparedFile(
+        info: MediaCompressor.PickedMediaInfo,
+        sendOriginal: Boolean,
+        recipientId: String,
+        threadPeerId: String,
+        threadPeerName: String
+    ) {
+        if (threadPeerId != Constants.GROUP_PEER_ID && CryptoManager.isPeerKeyBlocked(this, threadPeerId)) {
+            showSnackbar("Peer identity key changed! File transfer blocked.", "Review Key") {
+                EncryptionInfoBottomSheet.show(this, threadPeerId, threadPeerName)
+            }
+            return
+        }
+        if (sendOriginal || info.kind == AttachmentKind.OTHER) {
+            if (info.originalBytes > Constants.MAX_FILE_TRANSFER_BYTES) {
+                showSnackbar(getString(R.string.error_file_too_large_after_compress))
+                return
+            }
+            lifecycleScope.launch {
+                stageAndSendUri(info.uri, recipientId, threadPeerId, threadPeerName)
+            }
+            return
+        }
 
-            val ttlSeconds = EphemeralPrefs.getTtlSeconds(this@MainActivity, threadPeerId)
-            val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
-            val summary = FileTransferManager.formatSummaryText(offer.fileName, offer.fileSize, offer.mimeType)
-            val msg = ChatMessage(
-                text = summary,
+        val transferId = UUID.randomUUID().toString()
+        val targets = if (recipientId == Constants.RECIPIENT_BROADCAST) {
+            PeerRegistry.snapshot()
+        } else {
+            val targetPeer = PeerRegistry.snapshot().firstOrNull { it.id == recipientId }
+                ?: PeerRegistry.Peer(recipientId, threadPeerName, isGroupOwner = false)
+            listOf(targetPeer)
+        }
+        val ttlSeconds = EphemeralPrefs.getTtlSeconds(this, threadPeerId)
+        val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
+        val quality = MediaQualityPrefs.getQuality(this)
+
+        val cancelledFlag = AtomicBoolean(false)
+        val cancelHook = AtomicReference<(() -> Unit)?>(null)
+        val jobRef = AtomicReference<Job?>(null)
+
+        FileTransferTracker.registerCompressing(
+            transferId = transferId,
+            totalBytes = info.originalBytes,
+            stageLabel = getString(R.string.compressing_starting)
+        ) {
+            cancelledFlag.set(true)
+            runCatching { cancelHook.get()?.invoke() }
+            jobRef.get()?.cancel()
+        }
+
+        val job = lifecycleScope.launch {
+            val draftMsg = ChatMessage(
+                text = FileTransferManager.formatSummaryText(info.displayName, info.originalBytes, info.mimeType),
                 isSentByMe = true,
-                attachmentName = offer.fileName,
-                attachmentMime = offer.mimeType,
-                attachmentSize = offer.fileSize,
-                attachmentPath = staged.localFile.absolutePath,
+                attachmentName = info.displayName,
+                attachmentMime = info.mimeType,
+                attachmentSize = info.originalBytes,
+                attachmentPath = null,
                 attachmentState = AttachmentState.TRANSFERRING,
-                transferId = offer.transferId,
+                transferId = transferId,
                 expiresAt = expiresAt
             )
+            chatRepository.insertMessage(draftMsg, threadPeerId, threadPeerName)
+            ChatBus.notifyMessageSaved(draftMsg, threadPeerId)
 
-            chatRepository.insertMessage(msg, threadPeerId, threadPeerName)
-            ChatBus.notifyMessageSaved(msg, threadPeerId)
+            var tempCompressedFile: File? = null
+            try {
+                val compressed = MediaCompressor.compressIfBeneficial(
+                    context = applicationContext,
+                    info = info,
+                    quality = quality,
+                    onProgress = { pct ->
+                        FileTransferTracker.updateCompressionProgress(
+                            transferId = transferId,
+                            percent = pct,
+                            stageLabel = getString(R.string.compressing_fmt, pct)
+                        )
+                    },
+                    onRegisterCancel = { fn -> cancelHook.set(fn) },
+                    isCancelled = { cancelledFlag.get() }
+                )
+                tempCompressedFile = compressed.compressedFile
 
-            val uploaded = FileTransferManager.pushStagedFileToGroup(staged)
-            val wirePayload = ChatMessage.encodeTtlPayload(ttlSeconds, offer.toPayload())
-            val signaled = if (uploaded) transmitPayload(recipientId, wirePayload, msg.messageId) else false
-            if (!signaled) {
-                FileTransferTracker.markSignalFailed(offer.transferId)
-                chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.FAILED)
-                showSnackbar("Failed to send ${offer.fileName}")
-            } else if (targets.isEmpty()) {
-                FileTransferTracker.markOutgoingNoTargets(offer.transferId)
-                chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.COMPLETED)
+                if (cancelledFlag.get()) {
+                    throw CancellationException("Cancelled by user")
+                }
+
+                if (compressed.resultBytes > Constants.MAX_FILE_TRANSFER_BYTES) {
+                    tempCompressedFile?.delete()
+                    FileTransferTracker.removeTransfer(transferId)
+                    chatRepository.deleteByTransferId(transferId)
+                    showSnackbar(getString(R.string.error_file_too_large_after_compress))
+                    return@launch
+                }
+
+                val stagedResult = if (tempCompressedFile != null) {
+                    val res = FileTransferManager.stageLocalFile(
+                        context = applicationContext,
+                        sourceFile = tempCompressedFile,
+                        displayName = compressed.displayName,
+                        mimeType = compressed.mimeType,
+                        transferId = transferId
+                    )
+                    tempCompressedFile.delete()
+                    tempCompressedFile = null
+                    res
+                } else {
+                    FileTransferManager.stageFromUri(applicationContext, info.uri, transferId = transferId)
+                }
+
+                val staged = stagedResult.getOrElse { err ->
+                    FileTransferTracker.removeTransfer(transferId)
+                    chatRepository.deleteByTransferId(transferId)
+                    showSnackbar(err.message ?: "Could not attach selected file")
+                    return@launch
+                }
+
+                val offer = staged.offer
+                val updatedSummary = FileTransferManager.formatSummaryText(offer.fileName, offer.fileSize, offer.mimeType)
+                chatRepository.updateAttachmentMetaAfterCompression(
+                    transferId = transferId,
+                    summaryText = updatedSummary,
+                    attachmentName = offer.fileName,
+                    attachmentMime = offer.mimeType,
+                    attachmentSize = offer.fileSize,
+                    attachmentPath = staged.localFile.absolutePath,
+                    state = AttachmentState.TRANSFERRING
+                )
+                ChatBus.notifyMessageSaved(
+                    draftMsg.copy(
+                        text = updatedSummary,
+                        attachmentName = offer.fileName,
+                        attachmentMime = offer.mimeType,
+                        attachmentSize = offer.fileSize,
+                        attachmentPath = staged.localFile.absolutePath
+                    ),
+                    threadPeerId
+                )
+
+                FileTransferTracker.registerOutgoing(offer.transferId, offer.fileSize, targets)
+                val uploaded = FileTransferManager.pushStagedFileToGroup(staged)
+                val wirePayload = ChatMessage.encodeTtlPayload(ttlSeconds, offer.toPayload())
+                val signaled = if (uploaded) transmitPayload(recipientId, wirePayload, draftMsg.messageId) else false
+                if (!signaled) {
+                    FileTransferTracker.markSignalFailed(offer.transferId)
+                    chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.FAILED)
+                    showSnackbar("Failed to send ${offer.fileName}")
+                } else if (targets.isEmpty()) {
+                    FileTransferTracker.markOutgoingNoTargets(offer.transferId)
+                    chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.COMPLETED)
+                }
+            } catch (ce: CancellationException) {
+                tempCompressedFile?.delete()
+                withContext(NonCancellable) {
+                    FileTransferTracker.removeTransfer(transferId)
+                    chatRepository.deleteByTransferId(transferId)
+                }
+                showSnackbar(getString(R.string.compressing_cancelled))
+            } catch (t: Throwable) {
+                tempCompressedFile?.delete()
+                FileTransferTracker.markSignalFailed(transferId)
+                chatRepository.updateAttachmentState(transferId, null, AttachmentState.FAILED)
+                showSnackbar(t.message ?: "Could not process selected file")
             }
+        }
+        jobRef.set(job)
+    }
+
+    private suspend fun stageAndSendUri(
+        uri: Uri,
+        recipientId: String,
+        threadPeerId: String,
+        threadPeerName: String
+    ) {
+        val stagedResult = FileTransferManager.stageFromUri(applicationContext, uri)
+        val staged = stagedResult.getOrElse { err ->
+            showSnackbar(err.message ?: "Could not attach selected file")
+            return
+        }
+        val offer = staged.offer
+        val targets = if (recipientId == Constants.RECIPIENT_BROADCAST) {
+            PeerRegistry.snapshot()
+        } else {
+            val targetPeer = PeerRegistry.snapshot().firstOrNull { it.id == recipientId }
+                ?: PeerRegistry.Peer(recipientId, threadPeerName, isGroupOwner = false)
+            listOf(targetPeer)
+        }
+
+        FileTransferTracker.registerOutgoing(offer.transferId, offer.fileSize, targets)
+
+        val ttlSeconds = EphemeralPrefs.getTtlSeconds(this@MainActivity, threadPeerId)
+        val expiresAt = if (ttlSeconds > 0L) System.currentTimeMillis() + ttlSeconds * 1000L else null
+        val summary = FileTransferManager.formatSummaryText(offer.fileName, offer.fileSize, offer.mimeType)
+        val msg = ChatMessage(
+            text = summary,
+            isSentByMe = true,
+            attachmentName = offer.fileName,
+            attachmentMime = offer.mimeType,
+            attachmentSize = offer.fileSize,
+            attachmentPath = staged.localFile.absolutePath,
+            attachmentState = AttachmentState.TRANSFERRING,
+            transferId = offer.transferId,
+            expiresAt = expiresAt
+        )
+
+        chatRepository.insertMessage(msg, threadPeerId, threadPeerName)
+        ChatBus.notifyMessageSaved(msg, threadPeerId)
+
+        val uploaded = FileTransferManager.pushStagedFileToGroup(staged)
+        val wirePayload = ChatMessage.encodeTtlPayload(ttlSeconds, offer.toPayload())
+        val signaled = if (uploaded) transmitPayload(recipientId, wirePayload, msg.messageId) else false
+        if (!signaled) {
+            FileTransferTracker.markSignalFailed(offer.transferId)
+            chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.FAILED)
+            showSnackbar("Failed to send ${offer.fileName}")
+        } else if (targets.isEmpty()) {
+            FileTransferTracker.markOutgoingNoTargets(offer.transferId)
+            chatRepository.updateAttachmentState(offer.transferId, staged.localFile.absolutePath, AttachmentState.COMPLETED)
         }
     }
 
@@ -2299,12 +2513,14 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         }
         lifecycleScope.launch {
             val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
-            val displayName = "voice_note_$stamp.m4a"
+            val ext = audioFile.extension.lowercase(Locale.US).ifBlank { "m4a" }
+            val displayName = "voice_note_$stamp.$ext"
+            val mimeType = VoiceNoteManager.mimeTypeForVoiceFile(audioFile)
             val stagedResult = FileTransferManager.stageLocalFile(
                 applicationContext,
                 audioFile,
                 displayName,
-                "audio/mp4"
+                mimeType
             )
             audioFile.delete()
             val staged = stagedResult.getOrElse { err ->
@@ -3181,6 +3397,7 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         if (!isNetworkConnected()) return
         val localIp = ChatServerService.localIpForPeer(targetPeerId)
             ?: DeviceIdentity.resolveLocalIp(PeerRegistry.ipFor(targetPeerId))
+        val useWebRtcVideo = PeerRegistry.peerForId(targetPeerId)?.supportsWebRtcVideo == true
         val callPayload = if (!localIp.isNullOrBlank()) {
             "${Constants.MSG_TYPE_CALL_REQUEST}${Constants.CALL_TYPE_VIDEO}|$localIp"
         } else {
@@ -3188,13 +3405,14 @@ class MainActivity : AppCompatActivity(), WiFiDirectManager.WiFiDirectListener {
         }
         sendControlMessage(callPayload, targetPeerId)
 
-        // Caller hosts direct Camera2 + WebRTC call sockets regardless of P2P group role
+        // Caller hosts direct WebRTC (rtc_v1 peers) or Camera2 fallback (v5.x peers) sockets
         val intent = Intent(this, VideoCallActivity::class.java).apply {
             putExtra(VideoCallActivity.EXTRA_IS_GROUP_OWNER, true)
             putExtra(VideoCallActivity.EXTRA_HOST_ADDRESS, localIp)
             putExtra(VideoCallActivity.EXTRA_PEER_ID, targetPeerId)
             putExtra(VideoCallActivity.EXTRA_PEER_NAME, targetPeerName ?: "Peer")
             putExtra(VideoCallActivity.EXTRA_IS_OUTGOING, true)
+            putExtra(VideoCallActivity.EXTRA_USE_WEBRTC_VIDEO, useWebRtcVideo)
         }
         startActivity(intent)
         overridePendingTransition(R.anim.slide_up, android.R.anim.fade_out)

@@ -178,8 +178,14 @@ class ChatActivity : AppCompatActivity() {
         val pid = peerId ?: return@registerForActivityResult
         val isGroupChat = pid == Constants.GROUP_PEER_ID
         val recipient = if (isGroupChat) Constants.RECIPIENT_BROADCAST else pid
-        if (!MainActivity.sendFileToStatic(recipient, pid, peerName, uri)) {
-            Snackbar.make(chatRoot, "Failed to start file transfer", Snackbar.LENGTH_SHORT).show()
+        AttachmentConfirmHelper.confirmOrProceed(
+            activity = this,
+            uri = uri,
+            onError = { msg -> Snackbar.make(chatRoot, msg, Snackbar.LENGTH_LONG).show() }
+        ) { info, sendOriginal ->
+            if (!MainActivity.sendPreparedFileToStatic(recipient, pid, peerName, info, sendOriginal)) {
+                Snackbar.make(chatRoot, "Failed to start file transfer", Snackbar.LENGTH_SHORT).show()
+            }
         }
     }
 

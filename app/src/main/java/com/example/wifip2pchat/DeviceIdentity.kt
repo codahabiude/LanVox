@@ -142,11 +142,14 @@ object DeviceIdentity {
         else -> "Available"
     }
 
+    const val VIDEO_CAPS_WEBRTC = "rtc_v1"
+
     fun buildProfilePayload(context: Context): String {
         val obj = org.json.JSONObject().apply {
             put("name", defaultDeviceName(context))
             put("status", getStatusPreset(context))
             put("bio", getCustomBio(context).orEmpty())
+            put("videoCaps", VIDEO_CAPS_WEBRTC)
         }
         return Constants.MSG_TYPE_PROFILE + obj.toString()
     }
@@ -154,7 +157,8 @@ object DeviceIdentity {
     data class PeerProfile(
         val name: String?,
         val status: String,
-        val bio: String?
+        val bio: String?,
+        val supportsWebRtcVideo: Boolean = false
     )
 
     fun parseProfilePayload(payload: String): PeerProfile? {
@@ -168,7 +172,13 @@ object DeviceIdentity {
                 else -> STATUS_AVAILABLE
             }
             val bio = obj.optString("bio").trim().takeIf { it.isNotBlank() }
-            PeerProfile(name = name, status = status, bio = bio)
+            val videoCaps = obj.optString("videoCaps").trim()
+            PeerProfile(
+                name = name,
+                status = status,
+                bio = bio,
+                supportsWebRtcVideo = videoCaps == VIDEO_CAPS_WEBRTC
+            )
         }.getOrNull()
     }
 

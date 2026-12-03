@@ -74,6 +74,10 @@ class ChatsActivity : AppCompatActivity() {
                     onExportChats = null,
                     onOpenProfile = { openProfileSheet() },
                     onOpenEncryption = { EncryptionInfoBottomSheet.show(this@ChatsActivity, null, null) },
+                    onMediaQualityChanged = { updated ->
+                        val label = getString(MediaQualityPrefs.labelRes(updated))
+                        Snackbar.make(rootLayout, getString(R.string.media_quality_updated_fmt, label), Snackbar.LENGTH_SHORT).show()
+                    },
                     onClearAllHistory = { confirmClearAll(total) }
                 )
             }
