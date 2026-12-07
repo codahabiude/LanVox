@@ -271,4 +271,38 @@
     <string name="call_badge_webrtc_video">E2EE · WebRTC Video</string>
     <string name="call_badge_legacy_video">E2EE · Compat Video</string>
     <string name="call_badge_audio_opus">E2EE · WebRTC Opus</string>
+
+    <!-- About LanVox -->
+    <string name="action_about">About LanVox</string>
+    <string name="action_about_sub_fmt">v%1$s · Offline architecture, device specs &amp; license</string>
+    <string name="about_eyebrow">ABOUT LANVOX</string>
+    <string name="about_tagline_chip">Offline P2P Mesh</string>
+    <string name="about_version_badge_fmt">v%1$s · Build %2$d</string>
+    <string name="about_overview_body">Direct phone-to-phone messaging, voice notes, compressed media sharing, and encrypted calls with zero internet, servers, or accounts.</string>
+    <string name="about_stat_data_value">0 MB</string>
+    <string name="about_stat_data_label">Internet Data</string>
+    <string name="about_stat_crypto_value">AES-256</string>
+    <string name="about_stat_crypto_label">GCM Vault</string>
+    <string name="about_stat_sdk_value">API 24+</string>
+    <string name="about_stat_sdk_label">Android 7+</string>
+    <string name="about_section_highlights">ARCHITECTURE &amp; PRIVACY</string>
+    <string name="about_feat_mesh_title">Direct P2P Mesh</string>
+    <string name="about_feat_mesh_desc">Wi-Fi Direct &amp; local LAN/Hotspot mDNS discovery (_lanvox._tcp.) over port 8988.</string>
+    <string name="about_feat_crypto_title">Hardware-Backed Crypto</string>
+    <string name="about_feat_crypto_desc">AndroidKeyStore master key, ECDH P-256, ECDSA signatures &amp; 60-digit Safety Numbers.</string>
+    <string name="about_feat_media_title">Adaptive Calls &amp; Media</string>
+    <string name="about_feat_media_desc">WebRTC Opus &amp; H.264/VP8 calls (LVV2 v5.x fallback), Media3 video &amp; EXIF GPS removal.</string>
+    <string name="about_feat_privacy_title">Privacy Transparency</string>
+    <string name="about_feat_privacy_desc">Node IDs, display names &amp; routing headers travel unencrypted; chat keys lack forward secrecy.</string>
+    <string name="about_section_build">DEVICE &amp; BUILD</string>
+    <string name="about_spec_android">Android OS</string>
+    <string name="about_spec_android_val_fmt">Android %1$s (API %2$d)</string>
+    <string name="about_spec_node_id">Node ID</string>
+    <string name="about_spec_fingerprint">Key Fingerprint</string>
+    <string name="about_spec_license">License</string>
+    <string name="about_spec_license_val">MIT · Zero Telemetry</string>
+    <string name="about_build_details_fmt">LanVox %1$s (Build %2$d)\nPackage: %3$s\nAndroid %4$s (API %5$d)\nNode ID: %6$s\nKey Fingerprint: %7$s</string>
+    <string name="about_btn_security">Safety Keys</string>
+    <string name="about_btn_copy_info">Copy Info</string>
+    <string name="about_copied_msg">App details copied</string>
 </resources>

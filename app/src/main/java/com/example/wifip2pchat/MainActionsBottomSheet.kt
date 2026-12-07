@@ -199,6 +199,14 @@ object MainActionsBottomSheet {
             rowDisconnect.visibility = View.GONE
         }
 
+        val (verName, _) = AboutBottomSheet.readAppVersion(context)
+        view.findViewById<TextView>(R.id.tvActionAboutSub).text =
+            context.getString(R.string.action_about_sub_fmt, verName)
+        view.findViewById<View>(R.id.rowActionAbout).setOnClickListener {
+            dialog.dismiss()
+            AboutBottomSheet.show(context)
+        }
+
         view.findViewById<View>(R.id.rowActionClearAll).setOnClickListener {
             dialog.dismiss()
             onClearAllHistory()
