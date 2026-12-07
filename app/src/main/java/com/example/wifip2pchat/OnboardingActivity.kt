@@ -55,22 +55,22 @@ class OnboardingActivity : AppCompatActivity() {
         OnboardingPage(
             iconResId = R.drawable.ic_brand_logo,
             title = "Welcome to LanVox",
-            description = "Connect two phones directly over Wi-Fi — no internet, no router, no cellular data. Just Wi-Fi and proximity."
+            description = "Message, share media, and call nearby Android phones directly — no internet connection, router account, or central server required."
         ),
         OnboardingPage(
             iconResId = R.drawable.ic_search,
-            title = "Discover Nearby Devices",
-            description = "Tap Discover to find other phones running LanVox nearby. Both phones need Wi-Fi on and Location permissions granted for discovery to work."
+            title = "Find Nearby Phones",
+            description = "Tap Scan to discover peers via Wi-Fi Direct, or connect phones to the same Wi-Fi network or mobile hotspot for automatic local discovery."
         ),
         OnboardingPage(
             iconResId = R.drawable.ic_send,
-            title = "Chat in Real Time",
-            description = "Once connected, exchange instant text messages. Messages travel directly between phones over your private link — fast and secure."
+            title = "Encrypted Chat & Media",
+            description = "Send 1:1 or group messages, Opus voice notes, and compressed photos, videos, and documents encrypted between devices."
         ),
         OnboardingPage(
             iconResId = R.drawable.ic_phone,
-            title = "Audio & Video Calls",
-            description = "Make voice calls or video calls with live camera feed. Your peer gets a ringing screen with Accept or Decline. All communication stays peer-to-peer."
+            title = "Private Audio & Video Calls",
+            description = "Start direct peer-to-peer voice or video calls with adaptive quality and 60-digit Safety Numbers to verify every contact."
         )
     )
 

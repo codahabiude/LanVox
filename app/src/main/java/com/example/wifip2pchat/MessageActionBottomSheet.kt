@@ -15,8 +15,8 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 
 /**
- * Instagram / WhatsApp / Messenger-inspired floating bottom sheet for message
- * reactions (`❤️ 😂 😮 😢 🙏 👍`) and quick actions (Reply, Copy, Star, Forward, Delete).
+ * Floating bottom sheet for message reactions and quick actions
+ * (Reply, Copy, Star, Forward, Pin, Edit, Delete).
  */
 object MessageActionBottomSheet {
 

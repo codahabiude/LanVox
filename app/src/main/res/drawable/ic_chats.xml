@@ -3,7 +3,7 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Instagram Direct / Messenger inspired rounded chat bubble with crisp lightning bolt -->
+    <!-- Rounded chat bubble icon -->
     <path
         android:fillColor="@android:color/white"
         android:fillType="evenOdd"

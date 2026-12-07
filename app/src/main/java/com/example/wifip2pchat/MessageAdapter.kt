@@ -35,8 +35,8 @@ import java.util.concurrent.Executors
 /**
  * RecyclerView adapter for binding sent and received [ChatMessage] items, supporting:
  *  - Text bubbles, file/image attachment cards with live multi-peer progress
- *  - WhatsApp/IG/FB quote-reply blocks (tap to jump to quoted message)
- *  - IG-style double-tap ❤️ quick reactions, reaction chip bars, and long-press action sheets
+ *  - Quote-reply blocks (tap to jump to the quoted message)
+ *  - Double-tap ❤️ reactions, reaction chip bars, and long-press action sheets
  *  - Starred badges and live Sent/Delivered/Read receipt labels
  */
 class MessageAdapter(

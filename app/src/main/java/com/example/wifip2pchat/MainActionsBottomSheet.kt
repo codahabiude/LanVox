@@ -10,9 +10,8 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 
 /**
- * Polished Material BottomSheetDialog housing secondary & destructive actions
- * (Export Chats, Inline Radar toggle, Disconnect, Clear All Chat History)
- * so the main app bar remains uncluttered and accidental deletions are avoided.
+ * Bottom sheet for secondary and destructive actions (Profile, Polls, Gallery,
+ * Safety Keys, Export, Radar toggle, Quality preset, About, Disconnect, and Clear History).
  */
 object MainActionsBottomSheet {
 

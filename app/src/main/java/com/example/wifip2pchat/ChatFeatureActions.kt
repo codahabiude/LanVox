@@ -15,9 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Shared Instagram / WhatsApp / Messenger message interaction utilities used by
- * both [MainActivity] and [ChatActivity]: clipboard copy, starred filter styling,
- * quote-jump scrolling, and multi-thread message forwarding.
+ * Shared message interaction utilities used by both [MainActivity] and [ChatActivity]:
+ * clipboard copy, starred filter styling, quote-jump scrolling, and forwarding.
  */
 object ChatFeatureActions {
 

@@ -105,7 +105,7 @@
                 android:textStyle="bold"
                 android:visibility="gone" />
 
-            <!-- Quote-Reply Block (WhatsApp / IG / Messenger style) -->
+            <!-- Quote-Reply Block -->
             <LinearLayout
                 android:id="@+id/layoutReplyQuote"
                 android:layout_width="match_parent"
@@ -571,7 +571,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Emoji Reactions Pill Bar (IG / WhatsApp / Messenger style) -->
+        <!-- Emoji Reactions Pill Bar -->
         <LinearLayout
             android:id="@+id/llReactionsRow"
             android:layout_width="wrap_content"

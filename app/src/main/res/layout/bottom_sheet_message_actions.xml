@@ -30,7 +30,7 @@
         android:textColor="@color/text_secondary"
         android:textSize="12.5sp" />
 
-    <!-- Quick Reaction Bar (Instagram / WhatsApp / Messenger style) -->
+    <!-- Quick Reaction Bar -->
     <LinearLayout
         android:id="@+id/llQuickReactionBar"
         android:layout_width="match_parent"

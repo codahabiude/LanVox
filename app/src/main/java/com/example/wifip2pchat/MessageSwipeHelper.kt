@@ -13,8 +13,8 @@ import kotlin.math.min
 
 /**
  * Attaches bidirectional swipe gestures to a chat [RecyclerView]:
- *  - **Swipe RIGHT** -> WhatsApp / IG style **Swipe-to-Reply** (snaps bubble back cleanly)
- *  - **Swipe LEFT**  -> Glassmorphic crimson **Swipe-to-Delete**
+ *  - Swipe RIGHT -> Quote-reply (snaps bubble back)
+ *  - Swipe LEFT  -> Delete message
  */
 object MessageSwipeHelper {
 
